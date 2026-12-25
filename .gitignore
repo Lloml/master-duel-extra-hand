@@ -1,0 +1,16 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Portable Windows Python runtime (re-downloadable)
+runtime/
+
+# Compiled helper binary (rebuilt from native/MemoryHost.cs via csc.exe)
+bin/
+
+# Reference repository (kept locally, not tracked)
+yugioh-md-calculator/
+
+# Card data downloaded by fetch_data.py
+data/*
+!data/extra_cids.json
