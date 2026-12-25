@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Dict, List
 
+from .i18n import tr
+
 # Verified GameAssembly.dll SHA-256 -> il2cpp class table RVA
 SUPPORTED_LAYOUTS: Dict[str, int] = {
     "ca24a284a86dc394f6b0cbeaad455d29e5f6b95fc8db8fc42812b29de3c7620c": 63406416,
@@ -24,17 +26,17 @@ MENU_ACT_TYPES: List[str] = [
     "LockOn",
 ]
 
-MENU_ACT_CN: Dict[str, str] = {
-    "Null": "等待中",
-    "DrawPhase": "抽卡阶段操作",
-    "MainPhase": "主要阶段自由行动",
-    "BattlePhase": "战斗阶段行动",
-    "CheckTiming": "时点确认(可发动效果)",
-    "CheckChain": "连锁确认(可连锁发动)",
-    "SummonChance": "召唤机会(特召/响应)",
-    "Location": "选择放置格子",
-    "Selection": "列表选卡",
-    "LockOn": "选择场上目标",
+MENU_ACT_LABELS: Dict[str, str] = {
+    "Null": tr("prompt_kind.Null"),
+    "DrawPhase": tr("prompt_kind.DrawPhase"),
+    "MainPhase": tr("prompt_kind.MainPhase"),
+    "BattlePhase": tr("prompt_kind.BattlePhase"),
+    "CheckTiming": tr("prompt_kind.CheckTiming"),
+    "CheckChain": tr("prompt_kind.CheckChain"),
+    "SummonChance": tr("prompt_kind.SummonChance"),
+    "Location": tr("prompt_kind.Location"),
+    "Selection": tr("prompt_kind.Selection"),
+    "LockOn": tr("prompt_kind.LockOn"),
 }
 
 # YgomGame.Duel.Engine.Phase
@@ -58,14 +60,14 @@ MD_PHASE_SHORT: Dict[int, str] = {
     6: "?",
 }
 
-MD_PHASE_CN: Dict[int, str] = {
-    0: "抽卡阶段(DP)",
-    1: "准备阶段(SP)",
-    2: "主要阶段1(M1)",
-    3: "战斗阶段(BP)",
-    4: "主要阶段2(M2)",
-    5: "结束阶段(EP)",
-    6: "未知阶段",
+MD_PHASE_LABELS: Dict[int, str] = {
+    0: tr("phase.draw"),
+    1: tr("phase.standby"),
+    2: tr("phase.main1"),
+    3: tr("phase.battle"),
+    4: tr("phase.main2"),
+    5: tr("phase.end"),
+    6: tr("phase.unknown"),
 }
 
 # YgomGame.Duel.Engine.StepType (Battle Phase steps)
@@ -105,21 +107,21 @@ CMD_BITS: List[str] = [
     "Draw",
 ]
 
-CMD_BIT_CN: Dict[str, str] = {
-    "Attack": "攻击",
-    "Look": "查看",
-    "SummonSp": "特召",
-    "Action": "发动",
-    "Summon": "通召",
-    "Reverse": "反转召唤",
-    "SetMonst": "里守盖放",
-    "Set": "盖放魔陷",
-    "Pendulum": "灵摆刻度",
-    "TurnAtk": "转攻表",
-    "TurnDef": "转守表",
-    "Surrender": "投降",
-    "Decide": "选定目标",
-    "Draw": "抽卡",
+CMD_BIT_LABELS: Dict[str, str] = {
+    "Attack": tr("command.Attack"),
+    "Look": tr("command.Look"),
+    "SummonSp": tr("command.SummonSp"),
+    "Action": tr("command.Action"),
+    "Summon": tr("command.Summon"),
+    "Reverse": tr("command.Reverse"),
+    "SetMonst": tr("command.SetMonst"),
+    "Set": tr("command.Set"),
+    "Pendulum": tr("command.Pendulum"),
+    "TurnAtk": tr("command.TurnAtk"),
+    "TurnDef": tr("command.TurnDef"),
+    "Surrender": tr("command.Surrender"),
+    "Decide": tr("command.Decide"),
+    "Draw": tr("command.Draw"),
 }
 
 # YgomGame.Duel.Engine.DialogType
@@ -146,27 +148,27 @@ DLG_TYPES: List[str] = [
     "Close",
 ]
 
-DLG_TYPE_CN: Dict[str, str] = {
-    "Ok": "确认提示",
-    "Info": "信息提示",
-    "Confirm": "确认对话框",
-    "YesNo": "是否确认(Yes/No)",
-    "Effect": "选择发动效果",
-    "Sort": "排序卡片",
-    "Select": "选择选项",
-    "Phase": "阶段选择",
-    "SelType": "宣言种族",
-    "SelAttr": "宣言属性",
-    "SelStand": "选择表示形式",
-    "SelCoin": "猜硬币",
-    "SelDice": "掷骰子",
-    "SelNum": "选择数字",
-    "Final": "终局确认",
-    "Result": "结果确认",
-    "Discard": "舍弃手牌",
-    "Ritual": "仪式召唤素材",
-    "Update": "更新",
-    "Close": "关闭",
+DLG_TYPE_LABELS: Dict[str, str] = {
+    "Ok": tr("dialog.Ok"),
+    "Info": tr("dialog.Info"),
+    "Confirm": tr("dialog.Confirm"),
+    "YesNo": tr("dialog.YesNo"),
+    "Effect": tr("dialog.Effect"),
+    "Sort": tr("dialog.Sort"),
+    "Select": tr("dialog.Select"),
+    "Phase": tr("dialog.Phase"),
+    "SelType": tr("dialog.SelType"),
+    "SelAttr": tr("dialog.SelAttr"),
+    "SelStand": tr("dialog.SelStand"),
+    "SelCoin": tr("dialog.SelCoin"),
+    "SelDice": tr("dialog.SelDice"),
+    "SelNum": tr("dialog.SelNum"),
+    "Final": tr("dialog.Final"),
+    "Result": tr("dialog.Result"),
+    "Discard": tr("dialog.Discard"),
+    "Ritual": tr("dialog.Ritual"),
+    "Update": tr("dialog.Update"),
+    "Close": tr("dialog.Close"),
 }
 
 # YgomGame.Duel.Engine.ListType
@@ -245,42 +247,42 @@ TYPE_LINK = 0x4000000
 TYPES_EXTRA_DECK = TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK
 
 ATTRIBUTE_NAMES: Dict[int, str] = {
-    0x01: "地",
-    0x02: "水",
-    0x04: "炎",
-    0x08: "风",
-    0x10: "光",
-    0x20: "暗",
-    0x40: "神",
+    0x01: tr("attribute.earth"),
+    0x02: tr("attribute.water"),
+    0x04: tr("attribute.fire"),
+    0x08: tr("attribute.wind"),
+    0x10: tr("attribute.light"),
+    0x20: tr("attribute.dark"),
+    0x40: tr("attribute.divine"),
 }
 
 RACE_NAMES: Dict[int, str] = {
-    0x1: "战士",
-    0x2: "魔法师",
-    0x4: "天使",
-    0x8: "恶魔",
-    0x10: "不死",
-    0x20: "机械",
-    0x40: "水",
-    0x80: "炎",
-    0x100: "岩石",
-    0x200: "鸟兽",
-    0x400: "植物",
-    0x800: "昆虫",
-    0x1000: "雷",
-    0x2000: "龙",
-    0x4000: "兽",
-    0x8000: "兽战士",
-    0x10000: "恐龙",
-    0x20000: "鱼",
-    0x40000: "海龙",
-    0x80000: "爬虫类",
-    0x100000: "念动力",
-    0x200000: "幻神兽",
-    0x400000: "创造神",
-    0x800000: "幻龙",
-    0x1000000: "电子界",
-    0x2000000: "幻想魔",
+    0x1: tr("race.warrior"),
+    0x2: tr("race.spellcaster"),
+    0x4: tr("race.fairy"),
+    0x8: tr("race.fiend"),
+    0x10: tr("race.zombie"),
+    0x20: tr("race.machine"),
+    0x40: tr("race.aqua"),
+    0x80: tr("race.pyro"),
+    0x100: tr("race.rock"),
+    0x200: tr("race.winged_beast"),
+    0x400: tr("race.plant"),
+    0x800: tr("race.insect"),
+    0x1000: tr("race.thunder"),
+    0x2000: tr("race.dragon"),
+    0x4000: tr("race.beast"),
+    0x8000: tr("race.beast_warrior"),
+    0x10000: tr("race.dinosaur"),
+    0x20000: tr("race.fish"),
+    0x40000: tr("race.sea_serpent"),
+    0x80000: tr("race.reptile"),
+    0x100000: tr("race.psychic"),
+    0x200000: tr("race.divine_beast"),
+    0x400000: tr("race.creator_god"),
+    0x800000: tr("race.wyrm"),
+    0x1000000: tr("race.cyberse"),
+    0x2000000: tr("race.illusion"),
 }
 
 
@@ -296,29 +298,30 @@ def decode_movable_phases(mask: int) -> List[int]:
     return [i for i in range(len(MD_PHASES) - 1) if (mask & (1 << i))]
 
 
+ZONE_NAMES: Dict[int, str] = {
+    POS_FIELD: "field",
+    POS_HAND: "hand",
+    POS_EXTRA: "extra",
+    POS_DECK: "deck",
+    POS_GRAVE: "graveyard",
+    POS_EXCLUDE: "banished",
+}
+
+
 def pos_short_label(pos_id: int, is_mine: bool = True) -> str:
-    prefix = "我" if is_mine else "敌"
+    if pos_id == POS_EMZ_LEFT:
+        return tr("zone.emz_left")
+    if pos_id == POS_EMZ_RIGHT:
+        return tr("zone.emz_right")
     if 0 <= pos_id <= 4:
-        return f"{prefix}M{pos_id}"
-    if pos_id == 5:
-        return "EMZ左"
-    if pos_id == 6:
-        return "EMZ右"
-    if 7 <= pos_id <= 11:
-        return f"{prefix}S{pos_id - 7}"
-    if pos_id == 12:
-        return f"{prefix}场地"
-    if pos_id == 13:
-        return f"{prefix}手"
-    if pos_id == 14:
-        return f"{prefix}额"
-    if pos_id == 15:
-        return f"{prefix}牌"
-    if pos_id == 16:
-        return f"{prefix}墓"
-    if pos_id == 17:
-        return f"{prefix}除"
-    return f"{prefix}Pos{pos_id}"
+        zone = f"M{pos_id}"
+    elif 7 <= pos_id <= 11:
+        zone = f"S{pos_id - 7}"
+    elif pos_id in ZONE_NAMES:
+        zone = tr(f"zone.{ZONE_NAMES[pos_id]}")
+    else:
+        zone = f"Pos{pos_id}"
+    return tr("zone.mine" if is_mine else "zone.opponent", zone=zone)
 
 
 def decode_pos_mask(mask: int, is_mine: bool = True) -> List[Dict[str, object]]:

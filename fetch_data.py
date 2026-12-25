@@ -1,4 +1,4 @@
-"""Download the Chinese card data that extra-hand needs into data/."""
+"""Download the card data that extra-hand needs into data/: every language, or only those named as arguments."""
 
 from __future__ import annotations
 
@@ -9,10 +9,13 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from md_mcp.carddb import card_file_name
+from md_mcp.i18n import available_languages, load_catalog, tr
+
 DATA_DIR = Path(__file__).resolve().parent / "data"
 YGOPRO_BASES = (
-    "https://cdn.jsdelivr.net/gh/mycard/ygopro-database@master/locales/zh-CN/",
-    "https://cdn02.moecube.com:444/ygopro-database/zh-CN/",
+    "https://cdn.jsdelivr.net/gh/mycard/ygopro-database@master/locales/",
+    "https://cdn02.moecube.com:444/ygopro-database/",
 )
 YGOCDB_URL = "https://ygocdb.com/api/v0/cards.zip"
 TYPE_SPELL = 0x2
@@ -25,13 +28,13 @@ def download(url: str) -> bytes:
         return response.read()
 
 
-def download_ygopro(name: str) -> bytes:
+def download_ygopro(locale: str, name: str) -> bytes:
     errors = []
     for base in YGOPRO_BASES:
         try:
-            return download(base + name)
+            return download(f"{base}{locale}/{name}")
         except OSError as error:
-            errors.append(f"{base}{name}: {error}")
+            errors.append(f"{base}{locale}/{name}: {error}")
     raise OSError("\n".join(errors))
 
 
@@ -70,21 +73,33 @@ def save(name: str, content: bytes) -> None:
     print(f"{name}: {len(content) / 1024 / 1024:.1f} MB")
 
 
+def card_locales(wanted: list[str]) -> dict[str, str]:
+    """Language -> locale directory in the card database, for each language that has one."""
+    locales = {lang: load_catalog(lang).get("meta", {}).get("card_data", "") for lang in available_languages()}
+    unknown = [lang for lang in wanted if not locales.get(lang)]
+    if unknown:
+        raise SystemExit(f"usage: python fetch_data.py [{'] ['.join(lang for lang in locales if locales[lang])}]")
+    return {lang: path for lang, path in locales.items() if path and (not wanted or lang in wanted)}
+
+
 def main() -> int:
+    files = {}
     try:
-        cdb = download_ygopro("cards.cdb")
-        if not cdb.startswith(b"SQLite format 3"):
-            raise OSError("cards.cdb: 下载到的不是卡库文件")
-        strings = download_ygopro("strings.conf")
+        for lang, path in card_locales(sys.argv[1:]).items():
+            cdb = download_ygopro(path, "cards.cdb")
+            if not cdb.startswith(b"SQLite format 3"):
+                raise OSError(tr("fetch.not_a_database"))
+            files[card_file_name("cards.cdb", lang)] = cdb
+            files[card_file_name("strings.conf", lang)] = download_ygopro(path, "strings.conf")
         with zipfile.ZipFile(io.BytesIO(download(YGOCDB_URL))) as archive:
             cards = json.loads(archive.read("cards.json"))
     except (OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
-        print(f"下载失败，原来的数据没动：\n{error}", file=sys.stderr)
+        print(tr("fetch.failed", error=error), file=sys.stderr)
         return 1
     extra = json.loads((DATA_DIR / "extra_cids.json").read_text(encoding="utf-8"))
     cid_map = build_cid_map(cards, extra)
-    save("cards.cdb", cdb)
-    save("strings.conf", strings)
+    for name, content in files.items():
+        save(name, content)
     save("cid_map.json", json.dumps(cid_map, ensure_ascii=False).encode("utf-8"))
     return 0
 

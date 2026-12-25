@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .i18n import tr
 from .il2cpp import OwnedContext, OwnedRef
 
 # Unity 2022 x64 IL2CPP native layout offsets (live-verified on Master Duel):
@@ -28,29 +29,31 @@ from .il2cpp import OwnedContext, OwnedRef
 _PTR_MIN = 0x10000
 _PTR_MAX = 0x7FFFFFFFFFFF
 
-# Friendly fallback Chinese labels for icon-only buttons with empty TMP_Text
-_ICON_LABEL_HINTS: Tuple[Tuple[str, str], ...] = (
-    ("PagerLR/NextButton", "下一页"),
-    ("RootPage/NextButton", "下一页"),
-    ("PagerLR/PrevButton", "上一页"),
-    ("RootPage/PrevButton", "上一页"),
-    ("ButtonFirst", "先攻"),
-    ("ButtonSecond", "后攻"),
-    ("BackButton", "返回"),
-    ("ButtonBack", "返回"),
-    ("CloseButton", "关闭"),
-    ("ButtonClose", "关闭"),
-    ("RetryButton", "重试"),
-    ("NextButton", "确认"),
-    ("CancelButton", "取消"),
-    ("DecideButton", "确定"),
-    ("DecisionButton", "确定"),
-    ("SurrenderButton", "投降"),
-    ("ButtonPlay", "开始"),
-    ("DuelLogButon", "决斗日志"),
-    ("DuelLogButton", "决斗日志"),
-    ("AttachedEffectButon", "效果一览"),
-    ("AttachedEffectButton", "效果一览"),
+_LATIN_LETTER = "[a-z\u00df-\u024f]"
+
+# Icon-only buttons with empty TMP_Text: object path, word the click code looks for, message id of the shown label
+_ICON_LABEL_HINTS: Tuple[Tuple[str, str, str], ...] = (
+    ("PagerLR/NextButton", "下一页", "ui.icon_next_page"),
+    ("RootPage/NextButton", "下一页", "ui.icon_next_page"),
+    ("PagerLR/PrevButton", "上一页", "ui.icon_previous_page"),
+    ("RootPage/PrevButton", "上一页", "ui.icon_previous_page"),
+    ("ButtonFirst", "先攻", "ui.icon_go_first"),
+    ("ButtonSecond", "后攻", "ui.icon_go_second"),
+    ("BackButton", "返回", "ui.icon_back"),
+    ("ButtonBack", "返回", "ui.icon_back"),
+    ("CloseButton", "关闭", "ui.icon_close"),
+    ("ButtonClose", "关闭", "ui.icon_close"),
+    ("RetryButton", "重试", "ui.icon_retry"),
+    ("NextButton", "确认", "ui.icon_confirm"),
+    ("CancelButton", "取消", "ui.icon_cancel"),
+    ("DecideButton", "确定", "ui.icon_ok"),
+    ("DecisionButton", "确定", "ui.icon_ok"),
+    ("SurrenderButton", "投降", "ui.icon_surrender"),
+    ("ButtonPlay", "开始", "ui.icon_start"),
+    ("DuelLogButon", "决斗日志", "ui.icon_duel_log"),
+    ("DuelLogButton", "决斗日志", "ui.icon_duel_log"),
+    ("AttachedEffectButon", "效果一览", "ui.icon_effect_list"),
+    ("AttachedEffectButton", "效果一览", "ui.icon_effect_list"),
 )
 
 _IGNORED_GROUPS = {
@@ -110,7 +113,7 @@ def go_name(ctx: OwnedContext, go: int) -> str:
         np = ctx.ptr(go + 0x50)
         if not (_PTR_MIN < np < _PTR_MAX):
             return ""
-        s = ctx.cstring(np)
+        s = ctx.cstring(np, cached=False)
         return s if len(s) <= 120 else s[:120]
     except Exception:
         return ""
@@ -226,6 +229,7 @@ def collect_go_texts(
 class UIButtonInfo:
     index: int
     label: str
+    match_label: str = ""  # same in every output language; click code matches on this, never on label
     texts: List[str] = field(default_factory=list)
     go_path: str = ""
     group: str = ""
@@ -278,14 +282,35 @@ class UISnapshot:
         }
 
 
-def _synthesize_label(texts: List[str], go_path: str, group: str) -> str:
+def has_keyword(text: str, words: Iterable[str], parts: Iterable[str] = ()) -> bool:
+    """Whether text contains a keyword. Latin `words` must stand alone; `parts` and CJK words match anywhere."""
+    text = text.lower()
+    return any(part in text for part in parts) or any(
+        re.search(rf"(?<!{_LATIN_LETTER}){re.escape(word)}(?!{_LATIN_LETTER})", text) if word.isascii() else word in text
+        for word in words
+    )
+
+
+def button_has(button: UIButtonInfo, words: Iterable[str], parts: Iterable[str] = (), in_path: bool = False) -> bool:
+    """has_keyword() on a button's wording. Object paths run words together, so they match anywhere."""
+    if button.texts:
+        found = has_keyword(button.match_label, words, parts)
+    else:
+        found = has_keyword(button.match_label, (), (*words, *parts))
+    return found or (in_path and has_keyword(button.go_path, (), (*words, *parts)))
+
+
+def _synthesize_label(texts: List[str], go_path: str, group: str) -> Tuple[str, str]:
+    """Return (label to show, label to match on)."""
     if texts:
         # Keep concise primary label (at most 2 text pieces)
-        return " | ".join(texts[:2])
-    for key, cn in _ICON_LABEL_HINTS:
+        label = " | ".join(texts[:2])
+        return label, label
+    for key, word, message_id in _ICON_LABEL_HINTS:
         if key in go_path:
-            return f"{cn} ({go_path})"
-    return go_path or group or "按钮"
+            return f"{tr(message_id)} ({go_path})", f"{word} ({go_path})"
+    name = go_path or group
+    return name or tr("ui.button"), name or "按钮"
 
 
 def read_ui_snapshot_from_ctx(
@@ -444,11 +469,12 @@ def read_ui_snapshot_from_ctx(
         deduped.append(b)
 
     for idx, (prio, grp, go_path, txts, vp, ref) in enumerate(deduped):
-        lbl = _synthesize_label(txts, go_path, grp)
+        lbl, match_lbl = _synthesize_label(txts, go_path, grp)
         snap.buttons.append(
             UIButtonInfo(
                 index=idx,
                 label=lbl,
+                match_label=match_lbl,
                 texts=txts,
                 go_path=go_path,
                 group=grp,
@@ -471,22 +497,22 @@ def read_ui_snapshot_from_ctx(
 def format_ui_snapshot(snap: UISnapshot) -> str:
     """Render UISnapshot into a compact Chinese summary for LLM / CLI."""
     if not snap.connected:
-        return f"未连接 Master Duel: {snap.error}"
+        return tr("ui.not_connected", error=snap.error)
     lines: List[str] = []
-    duel_tag = " [决斗已结束]" if snap.duel_over else (" [决斗中]" if snap.in_duel else " [局外菜单]")
-    lines.append(f"界面: {snap.top_view}{duel_tag}")
+    duel_tag = tr("ui.tag_duel_over") if snap.duel_over else (tr("ui.tag_in_duel") if snap.in_duel else tr("ui.tag_menu"))
+    lines.append(tr("ui.view", top_view=snap.top_view, duel_tag=duel_tag))
     if snap.content_stack:
-        lines.append(f"页面栈: {' > '.join(snap.content_stack)}")
+        lines.append(tr("ui.page_stack", items=' > '.join(snap.content_stack)))
     if snap.dialog_stack:
-        lines.append(f"弹窗栈: {' > '.join(snap.dialog_stack)}")
+        lines.append(tr("ui.dialog_stack", items=' > '.join(snap.dialog_stack)))
     if snap.dialog_texts:
         # Keep readable lines (enough to surface Room ID / Spectator ID in RoomInfoViewController)
-        lines.append("画面文本: " + " / ".join(snap.dialog_texts[:14]))
+        lines.append(tr("ui.texts") + " / ".join(snap.dialog_texts[:14]))
     if snap.buttons:
-        lines.append(f"可点击按钮 ({len(snap.buttons)}):")
+        lines.append(tr("ui.buttons", buttons_count=len(snap.buttons)))
         for b in snap.buttons:
             grp_s = f"[{b.group}] " if b.group else ""
             lines.append(f"  {b.index}: {grp_s}{b.label} @({int(b.x)},{int(b.y)})")
     else:
-        lines.append("可点击按钮: (当前无活跃按钮，可能正在过场/加载动画中)")
+        lines.append(tr("ui.no_buttons"))
     return "\n".join(lines)

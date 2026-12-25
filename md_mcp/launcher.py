@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from .actuator import Win32Controller
+from .i18n import tr
 
 if TYPE_CHECKING:
     from .actuator import MasterDuelActuator
@@ -515,7 +516,7 @@ def _pick_title_start_button(snap: "UISnapshot", cw: int, ch: int) -> Any:
     for btn in snap.buttons:
         if btn.btn_ref is None:
             continue
-        hay = f"{btn.label} {' '.join(btn.texts)} {btn.go_path} {btn.group}".lower()
+        hay = f"{btn.match_label} {' '.join(btn.texts)} {btn.go_path} {btn.group}".lower()
         if any(bad in hay for bad in _TITLE_AVOID_BUTTON_KEYWORDS):
             continue
         score = 0
@@ -556,15 +557,15 @@ def _skip_title_screen(
             # Stop immediately if any dialog/login popup appeared (do NOT dismiss it)
             if snap.dialog_stack:
                 steps.append(f"title_reached_dialog({snap.top_view})")
-                return latest_top, True, f"已进入弹窗界面 [{snap.top_view}]"
+                return latest_top, True, tr("launch.entered_dialog", top_view=snap.top_view)
             if snap.in_duel:
                 steps.append("title_reached_duel")
-                return latest_top, True, "已进入决斗界面"
+                return latest_top, True, tr("launch.entered_duel")
             low_top = (snap.top_view or "").lower()
             is_loading_transition = any(k in low_top for k in _LOADING_VIEW_KEYWORDS)
             if snap.content_stack and not _is_title_view(snap.top_view) and not is_loading_transition:
                 steps.append(f"title_entered({snap.top_view})")
-                return latest_top, True, f"已跳过标题画面进入 [{snap.top_view}]"
+                return latest_top, True, tr("launch.title_passed", top_view=snap.top_view)
             if is_loading_transition:
                 time.sleep(0.5)
                 continue
@@ -606,7 +607,7 @@ def _skip_title_screen(
                             continue
         time.sleep(0.5)
 
-    return latest_top, False, f"等待离开标题画面超时 (当前界面: {latest_top or 'Unknown'})"
+    return latest_top, False, tr("launch.title_timeout", latest_top=latest_top or 'Unknown')
 
 
 # ---------------------------------------------------------------------------
@@ -673,11 +674,11 @@ def launch_game(
             ):
                 top_view, _, note = _skip_title_screen(reader, actuator, pid, deadline, steps)
 
-        msg = f"masterduel.exe 已在运行 (PID={pid})"
+        msg = tr("launch.already_running", pid=pid)
         if top_view:
-            msg += f"，当前界面: {top_view}"
+            msg += tr("launch.current_view", top_view=top_view)
         if note:
-            msg += f"（{note}）"
+            msg += tr("launch.note", note=note)
         return LaunchResult(
             ok=True,
             already_running=True,
@@ -694,7 +695,7 @@ def launch_game(
             ok=False,
             already_running=False,
             pid=None,
-            message="仅支持在原生 Windows 环境下启动 masterduel.exe",
+            message=tr("launch.windows_only"),
             steps=steps,
             elapsed_sec=time.monotonic() - t0,
             paths=paths,
@@ -764,9 +765,9 @@ def launch_game(
                 already_running=False,
                 pid=None,
                 message=(
-                    f"无法启动 Master Duel：Steam URI 启动失败 ({launch_err}) 且未找到 masterduel.exe"
+                    tr("launch.steam_failed_no_exe", launch_err=launch_err)
                     if use_steam_uri
-                    else "未找到 masterduel.exe，请确认 Steam 安装路径或传入 exe_path"
+                    else tr("launch.no_exe")
                 ),
                 steps=steps,
                 elapsed_sec=time.monotonic() - t0,
@@ -778,7 +779,7 @@ def launch_game(
             ok=False,
             already_running=False,
             pid=None,
-            message=f"启动 Master Duel 失败: {launch_err}",
+            message=tr("launch.failed", launch_err=launch_err),
             steps=steps,
             elapsed_sec=time.monotonic() - t0,
             paths=paths,
@@ -789,7 +790,7 @@ def launch_game(
             ok=True,
             already_running=False,
             pid=None,
-            message="已发送 Master Duel 启动请求（未等待窗口与 UI 就绪）",
+            message=tr("launch.requested"),
             steps=steps,
             elapsed_sec=time.monotonic() - t0,
             paths=paths,
@@ -810,7 +811,7 @@ def launch_game(
             ok=False,
             already_running=False,
             pid=None,
-            message=f"等待 masterduel.exe 进程启动超时 ({timeout_sec:.1f}s)",
+            message=tr("launch.process_timeout", timeout_sec=timeout_sec),
             steps=steps,
             elapsed_sec=time.monotonic() - t0,
             paths=paths,
@@ -837,7 +838,7 @@ def launch_game(
             ok=False,
             already_running=False,
             pid=pid,
-            message=f"masterduel.exe (PID={pid}) 已启动，但等待可见窗口超时 ({timeout_sec:.1f}s)",
+            message=tr("launch.window_timeout", pid=pid, timeout_sec=timeout_sec),
             steps=steps,
             elapsed_sec=time.monotonic() - t0,
             paths=paths,
@@ -862,7 +863,7 @@ def launch_game(
                 already_running=False,
                 pid=pid,
                 message=(
-                    f"masterduel.exe (PID={pid}) 窗口已出现，但等待 IL2CPP/UI 视图栈就绪超时 ({timeout_sec:.1f}s)"
+                    tr("launch.ui_timeout", pid=pid, timeout_sec=timeout_sec)
                 ),
                 top_view=top_view,
                 steps=steps,
@@ -883,16 +884,16 @@ def launch_game(
                     ok=True,
                     already_running=False,
                     pid=pid,
-                    message=f"Master Duel 已启动 (PID={pid})，但{note}",
+                    message=tr("launch.started_note", pid=pid, note=note),
                     top_view=top_view,
                     steps=steps,
                     elapsed_sec=time.monotonic() - t0,
                     paths=paths,
                 )
 
-    msg = f"Master Duel 启动成功 (PID={pid})"
+    msg = tr("launch.started", pid=pid)
     if top_view:
-        msg += f"，当前界面: {top_view}"
+        msg += tr("launch.current_view", top_view=top_view)
     return LaunchResult(
         ok=True,
         already_running=False,
@@ -971,7 +972,7 @@ def close_game(
             was_running=False,
             closed_pids=[],
             forced=False,
-            message="masterduel.exe 未在运行",
+            message=tr("launch.not_running"),
             steps=steps,
         )
 
@@ -1005,7 +1006,7 @@ def close_game(
                         was_running=True,
                         closed_pids=initial_pids,
                         forced=False,
-                        message=f"已优雅关闭 masterduel.exe (PID={initial_pids})",
+                        message=tr("launch.closed_gracefully", closed_pids=initial_pids),
                         steps=steps,
                     )
                 time.sleep(0.3)
@@ -1021,8 +1022,7 @@ def close_game(
                 closed_pids=closed,
                 forced=False,
                 message=(
-                    f"发送 WM_CLOSE 后超时 ({timeout_sec:.1f}s)，仍有进程未退出"
-                    f"（可能正等待退出确认弹窗）: {remaining}"
+                    tr("launch.close_timeout", timeout_sec=timeout_sec, remaining=remaining)
                 ),
                 steps=steps,
             )
@@ -1048,16 +1048,15 @@ def close_game(
             was_running=True,
             closed_pids=closed_pids,
             forced=forced,
-            message=f"强制结束部分进程失败，以下 PID 仍在运行: {remaining}",
+            message=tr("launch.kill_failed", remaining=remaining),
             steps=steps,
         )
 
-    mode = "强制" if forced else "优雅"
     return CloseResult(
         ok=True,
         was_running=True,
         closed_pids=closed_pids,
         forced=forced,
-        message=f"已{mode}关闭 masterduel.exe (PID={closed_pids})",
+        message=tr("launch.killed" if forced else "launch.closed_gracefully", closed_pids=closed_pids),
         steps=steps,
     )

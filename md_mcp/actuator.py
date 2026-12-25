@@ -10,17 +10,26 @@ Zero memory writes, zero DLL injection:
 from __future__ import annotations
 
 import ctypes
-import re
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .constants import CMD_BITS, POS_DECK, POS_HAND
+from .constants import (
+    CMD_BITS,
+    POS_DECK,
+    POS_EMZ_LEFT,
+    POS_EMZ_RIGHT,
+    POS_FIELD,
+    POS_HAND,
+    POS_SZONE_START,
+    pos_short_label,
+)
+from .i18n import available_languages, load_catalog, tr
 from .il2cpp import OwnedContext, OwnedRef
 from .reader import MasterDuelReader
 from .state import DuelSnapshot, PendingPrompt, PromptOption
-from .ui_tree import UIButtonInfo, UISnapshot, read_ui_snapshot_from_ctx
+from .ui_tree import UIButtonInfo, UISnapshot, button_has, read_ui_snapshot_from_ctx
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -81,6 +90,7 @@ class ActionResult:
     chosen_label: str = ""
     steps: List[str] = field(default_factory=list)
     snapshot: Optional[DuelSnapshot] = None
+    advanced: bool = False  # verified a new prompt, not just a successful click
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -252,25 +262,61 @@ class Win32Controller:
                 time.sleep(step_delay)
 
 
-_PLACE_RE = re.compile(r"(?:[我敌])?(?:M[0-4]|S[0-4]|场地)|EMZ[左右]")
-_POSITIONS = {"atk": "攻击", "def": "守备", "set": "里侧守备"}
+_POSITIONS = ("atk", "def", "set")
 
 
-def normalize_place(place: str) -> Optional[str]:
-    """Normalize 'm2' / '我M2' / '敌M2' / 'EMZ左' to the label printed on the board; None if malformed."""
-    p = "".join(str(place).split()).upper()
-    if not _PLACE_RE.fullmatch(p):
-        return None
-    return p if p[0] in "我敌E" else f"我{p}"
+def _build_place_aliases() -> Dict[str, Tuple[int, bool]]:
+    """Accepted zone spellings -> (pos_id, is_mine): plain English plus the labels of every catalog."""
+    plain = {f"M{i}": i for i in range(5)}
+    plain.update({f"S{i}": POS_SZONE_START + i for i in range(5)})
+    spellings: List[Tuple[str, Tuple[int, bool]]] = [
+        ("EMZLEFT", (POS_EMZ_LEFT, True)),
+        ("EMZL", (POS_EMZ_LEFT, True)),
+        ("EMZRIGHT", (POS_EMZ_RIGHT, True)),
+        ("EMZR", (POS_EMZ_RIGHT, True)),
+    ]
+    sides = [("{zone}", True), ("MY{zone}", True), ("OPP{zone}", False)]
+    fields = ["FIELD", "FZ"]
+    for lang in available_languages():
+        zone = load_catalog(lang).get("zone", {})
+        spellings += [(zone.get("emz_left", ""), (POS_EMZ_LEFT, True)), (zone.get("emz_right", ""), (POS_EMZ_RIGHT, True))]
+        sides += [(zone.get("mine", ""), True), (zone.get("opponent", ""), False)]
+        fields.append(zone.get("field", ""))
+    for pattern, is_mine in sides:
+        if "{zone}" in pattern:
+            spellings += [(pattern.replace("{zone}", name), (pos, is_mine)) for name, pos in plain.items()]
+            spellings += [(pattern.replace("{zone}", name), (POS_FIELD, is_mine)) for name in fields if name]
+    aliases: Dict[str, Tuple[int, bool]] = {}
+    ambiguous = set()
+    for spelling, place in spellings:
+        key = "".join(spelling.split()).upper()
+        if key and aliases.setdefault(key, place) != place:
+            ambiguous.add(key)
+    return {key: place for key, place in aliases.items() if key not in ambiguous}
 
 
-def match_followup(prompt: PendingPrompt, place: Optional[str], position: Optional[str]) -> List[PromptOption]:
+_PLACE_ALIASES = _build_place_aliases()
+
+
+def normalize_place(place: str) -> Optional[Tuple[int, bool]]:
+    """Turn 'm2' / '我M2' / 'opp M2' / 'EMZ左' into (pos_id, is_mine); None if malformed."""
+    return _PLACE_ALIASES.get("".join(str(place).split()).upper())
+
+
+def _option_place(option: PromptOption) -> Tuple[int, bool]:
+    shared = option.pos_id in (POS_EMZ_LEFT, POS_EMZ_RIGHT)
+    return option.pos_id, shared or bool(option.meta.get("is_mine", True))
+
+
+def match_followup(
+    prompt: PendingPrompt, place: Optional[Tuple[int, bool]], position: Optional[str]
+) -> List[PromptOption]:
     """Options of a SELECT_PLACE / SELECT_STAND prompt that match the pre-given answer."""
     if prompt.kind == "SELECT_PLACE":
-        return [o for o in prompt.options if place and o.label == f"放置到 {place}"]
+        return [o for o in prompt.options if place and _option_place(o) == place]
     out: List[PromptOption] = []
     for o in prompt.options:
-        low = o.label.lower()
+        low = (o.match_text or o.label).lower()
         down = "里侧" in low or "face-down" in low or "facedown" in low
         if "守备" in low or "defense" in low or "def" in low.split():
             got = "set" if down else "def"
@@ -290,7 +336,7 @@ _RETRY_CLICKS = (
     "Place(", "Stand(", "Confirm(", "OkDialog", "InfoDialogOk", "SelectDecide", "SelStandDecide", "Cmd(", "Phase[",
 )
 _RETRY_AFTER_SEC = 1.2
-_NO_INPUT_MSG = "Windows 暂时拒绝鼠标输入（常见于锁屏或远程桌面断开，也可能是偶发），未点击；请稍后重试"
+_NO_INPUT_MSG = tr("act.no_input")
 
 
 class MasterDuelActuator:
@@ -317,13 +363,13 @@ class MasterDuelActuator:
         ctx.begin_snapshot()
         dc = ctx.get_class("YgomGame.Duel.DuelClient").try_get("instance")
         if not isinstance(dc, OwnedRef):
-            raise RuntimeError("DuelClient.instance 不可用（可能不在决斗中）")
+            raise RuntimeError(tr("act.no_duel_client"))
         worker = dc.try_get("effectWorker")
         hud = dc.try_get("duelHUD")
         gom = worker.try_get("goManager") if isinstance(worker, OwnedRef) else None
         df = gom.try_get("duelField") if isinstance(gom, OwnedRef) else None
         if not isinstance(worker, OwnedRef) or not isinstance(hud, OwnedRef) or not isinstance(df, OwnedRef):
-            raise RuntimeError("决斗 UI 对象未就绪")
+            raise RuntimeError(tr("act.no_duel_ui"))
         return dc, worker, hud, df
 
     def _get_pointed_addr(self) -> int:
@@ -371,12 +417,12 @@ class MasterDuelActuator:
                     break
 
         if center is None:
-            return False, f"目标按钮 [{label}] 无有效屏幕坐标 (viewPoints 为空)"
+            return False, tr("act.button_no_position", label=label)
 
         ux, uy = center
         wx, wy, cw, ch = self._unity_to_screen(hwnd, ux, uy)
         if not (0 <= ux <= cw and 0 <= uy <= ch):
-            return False, f"目标按钮 [{label}] 坐标 ({ux:.1f},{uy:.1f}) 超出窗口可视区域 ({cw}x{ch})"
+            return False, tr("act.button_off_screen", label=label, ux=ux, uy=uy, cw=cw, ch=ch)
 
         self.win.ensure_foreground(hwnd)
 
@@ -414,8 +460,7 @@ class MasterDuelActuator:
         if not matched and strict_hover:
             return (
                 False,
-                f"悬停校验未命中 [{label}] (期望 {hex(btn.a)}, 实际指向 {hex(pointed) if pointed else 'None'}, "
-                f"坐标=({wx},{wy}))，已中止点击防止误触",
+                tr("act.hover_miss", label=label, a=hex(btn.a), pointed=hex(pointed) if pointed else 'None', wx=wx, wy=wy),
             )
 
         if button == "right":
@@ -469,7 +514,7 @@ class MasterDuelActuator:
         n = len(steps)
         ok, _ = self._click_button(hwnd, btn, label, steps, post_wait=0.1)
         if ok:
-            steps[n] = "补点:" + steps[n]
+            steps[n] = tr("act.reclick", step=steps[n])
         return ok
 
     def _right_click_cancel(self, hwnd: int, steps: List[str], label: str = "right_cancel") -> None:
@@ -614,11 +659,11 @@ class MasterDuelActuator:
                     last_click = time.monotonic()
                     steps.append(f"click[DrawFullScreen:{state}]@{cx},{cy}(hover={'ok' if matched else 'unverified'})")
                 time.sleep(0.05)
-            return bool(clicked), "" if clicked else "抽卡界面未进入可点击状态"
+            return bool(clicked), "" if clicked else tr("act.draw_not_ready")
 
         btn = self._find_zone_button(df, is_mine=True, pos_id=POS_DECK)
         if btn is None:
-            return False, "未找到卡组抽卡按钮"
+            return False, tr("act.no_draw_button")
         return self._click_button(hwnd, btn, "DeckDraw", steps, post_wait=0.35)
 
     # ------------------------------------------------------------------
@@ -654,7 +699,7 @@ class MasterDuelActuator:
         ps = worker.try_get("phaseSelect")
         pbtn = ps.try_get("m_Button") if isinstance(ps, OwnedRef) else None
         if not isinstance(pbtn, OwnedRef):
-            return False, "未找到阶段切换按钮 (phaseSelect.m_Button)"
+            return False, tr("act.no_phase_button")
 
         ok, err = self._click_button(hwnd, pbtn, "PhaseSelect3D", steps, post_wait=0.05)
         open_err = err  # the window may still be open from an earlier attempt and cover this button
@@ -679,16 +724,16 @@ class MasterDuelActuator:
                     break
             if time.monotonic() >= reclick_at:
                 reclick_at = float("inf")
-                if self._click_button(hwnd, pbtn, "补点:PhaseSelect3D", steps, post_wait=0.05)[0]:
+                if self._click_button(hwnd, pbtn, tr("act.reclick", step="PhaseSelect3D"), steps, post_wait=0.05)[0]:
                     deadline = time.monotonic() + 2.0
             time.sleep(0.08)
 
         if target_btn is None:
-            return False, open_err or f"阶段选择窗口未弹出或目标阶段按钮[{target_phase}]不可见"
+            return False, open_err or tr("act.phase_not_visible", target_phase=target_phase)
 
         return self._click_button(hwnd, target_btn, f"Phase[{target_phase}]", steps, post_wait=0.1)
 
-    def _exec_card_command(self, hwnd: int, opt: PromptOption, steps: List[str]) -> Tuple[bool, str]:
+    def _exec_card_command(self, hwnd: int, opt: PromptOption, steps: List[str], *, retry: bool = True) -> Tuple[bool, str]:
         cmd_bit_name = str(opt.meta.get("cmd_bit", ""))
         cmd_val = CMD_BITS.index(cmd_bit_name) if cmd_bit_name in CMD_BITS else -1
         is_mine = bool(opt.meta.get("is_mine", True))
@@ -719,7 +764,7 @@ class MasterDuelActuator:
             pos_id = POS_DECK if opt.action_type == "draw" else opt.pos_id
             btn = self._find_card_button(dc, df, pos_id=pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             if btn is None:
-                return False, f"未找到目标卡片按钮 (pos={pos_id}, slot={opt.slot_index}, mine={is_mine})"
+                return False, tr("act.no_card_button", pos_id=pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             ok, err = self._click_button(hwnd, btn, f"Card({opt.label})", steps, post_wait=0.05)
             if not ok:
                 return False, err
@@ -757,18 +802,18 @@ class MasterDuelActuator:
             if self.reader._is_csl_visible(csl):
                 steps.append("opened_selection_list_directly")
                 return True, ""
-            if card_btn is not None and time.monotonic() >= reclick_at:
+            if retry and card_btn is not None and time.monotonic() >= reclick_at:
                 if (
                     not (isinstance(cc, OwnedRef) and bool(cc.try_get("opening", False)))
                     and bool(worker.try_get("inputAvailable", False))
-                    and self._click_button(hwnd, card_btn, f"补点:Card({opt.label})", steps, post_wait=0.05)[0]
+                    and self._click_button(hwnd, card_btn, tr("act.reclick", step=f"Card({opt.label})"), steps, post_wait=0.05)[0]
                 ):
                     deadline = time.monotonic() + 1.8
                 card_btn = None
             time.sleep(0.08)
 
         if cmd_btn is None:
-            return False, f"点击卡片后未出现对应的 [{cmd_bit_name}] 指令按钮"
+            return False, tr("act.no_command_button", cmd_bit_name=cmd_bit_name)
 
         return self._click_button(hwnd, cmd_btn, f"Cmd({cmd_bit_name})", steps, post_wait=0.1)
 
@@ -777,7 +822,7 @@ class MasterDuelActuator:
         is_mine = bool(opt.meta.get("is_mine", True))
         btn = self._find_zone_button(df, is_mine=is_mine, pos_id=opt.pos_id)
         if btn is None:
-            return False, f"未找到格子按钮 (pos_id={opt.pos_id}, mine={is_mine})"
+            return False, tr("act.no_zone_button", pos_id=opt.pos_id, is_mine=is_mine)
         return self._click_button(hwnd, btn, f"Place({opt.label})", steps, post_wait=0.1)
 
     def _exec_select_stand(self, hwnd: int, opt: PromptOption, steps: List[str]) -> Tuple[bool, str]:
@@ -785,18 +830,18 @@ class MasterDuelActuator:
         stand_op = worker.try_get("selectStandOperation")
         cce = stand_op.try_get("cardCommandEx") if isinstance(stand_op, OwnedRef) else None
         if not isinstance(cce, OwnedRef) or not bool(cce.try_get("opening", False)):
-            return False, "表示形式选择弹窗 (CardCommandEx) 未打开"
+            return False, tr("act.position_dialog_closed")
         bi = int(opt.meta.get("stand_btn_idx", opt.index))
         btns_ref = cce.try_get("buttons")
         btns = btns_ref.as_array(8) if isinstance(btns_ref, OwnedRef) else []
         if not (0 <= bi < len(btns)) or not isinstance(btns[bi], OwnedRef):
-            return False, f"表示形式按钮索引越界: {bi}"
+            return False, tr("act.position_out_of_range", bi=bi)
         btn = btns[bi].try_get("button")
         if not isinstance(btn, OwnedRef):
-            return False, f"表示形式按钮[{bi}]无效"
+            return False, tr("act.position_invalid", bi=bi)
         return self._click_button(hwnd, btn, f"Stand({opt.label})", steps, post_wait=0.1)
 
-    def _exec_select_target_one(self, hwnd: int, opt: PromptOption, steps: List[str]) -> Tuple[bool, str]:
+    def _exec_select_target_one(self, hwnd: int, opt: PromptOption, steps: List[str], *, retry: bool = True) -> Tuple[bool, str]:
         dc, worker, hud, df = self._get_live_roots()
         if opt.action_type == "cancel":
             cbtn = hud.try_get("cancelButton")
@@ -812,7 +857,7 @@ class MasterDuelActuator:
                 _, _, cw, ch = self.win.get_client_geometry(hwnd)
                 if c is not None and 0 < c[0] < cw and 0 < c[1] < ch:
                     return self._click_button(hwnd, dbtn, "DecisionButton", steps, strict_hover=False, post_wait=0.1)
-            return False, "确认按钮 (hud.decisionButton) 当前不可见或不可用"
+            return False, tr("act.confirm_unavailable")
 
         is_mine = bool(opt.meta.get("is_mine", True))
         # Close stale DecideOperation popup if already open for a different card
@@ -837,7 +882,7 @@ class MasterDuelActuator:
         if not already_open:
             btn = self._find_card_button(dc, df, pos_id=opt.pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             if btn is None:
-                return False, f"未找到目标卡按钮 (pos={opt.pos_id}, slot={opt.slot_index}, mine={is_mine})"
+                return False, tr("act.no_target_button", pos_id=opt.pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             ok, err = self._click_button(hwnd, btn, f"Target({opt.label})", steps, post_wait=0.05)
             if not ok:
                 return False, err
@@ -869,11 +914,11 @@ class MasterDuelActuator:
             if cur_act not in (8, 9):
                 break
             # The popup always follows a click on a target, so none at all means the click was lost
-            if target_btn is not None and time.monotonic() > deadline - 0.2:
+            if retry and target_btn is not None and time.monotonic() > deadline - 0.2:
                 if (
                     not (isinstance(dcc, OwnedRef) and bool(dcc.try_get("opening", False)))
                     and not bool(worker.try_get("inputBlockActivated", False))
-                    and self._click_button(hwnd, target_btn, f"补点:Target({opt.label})", steps, post_wait=0.05)[0]
+                    and self._click_button(hwnd, target_btn, tr("act.reclick", step=f"Target({opt.label})"), steps, post_wait=0.05)[0]
                 ):
                     deadline = time.monotonic() + 1.0
                 target_btn = None
@@ -895,7 +940,7 @@ class MasterDuelActuator:
                     or worker.try_get("currentActType", 0) not in (8, 9)
                 ):
                     break
-                if self._reclick_if_lost(hwnd, steps):
+                if retry and self._reclick_if_lost(hwnd, steps):
                     break
                 time.sleep(0.08)
         return True, ""
@@ -932,15 +977,15 @@ class MasterDuelActuator:
         return False
 
     def _exec_select_target(
-        self, hwnd: int, prompt: PendingPrompt, chosen_indices: List[int], steps: List[str]
+        self, hwnd: int, prompt: PendingPrompt, chosen_indices: List[int], steps: List[str], *, retry: bool = True
     ) -> Tuple[bool, str]:
         selected_uids: set[int] = set()
         selected_targets = 0
         for opt_idx in chosen_indices:
             if not (0 <= opt_idx < len(prompt.options)):
-                return False, f"目标选项编号越界: {opt_idx} (有效范围 0..{len(prompt.options) - 1})"
+                return False, tr("act.target_out_of_range", opt_idx=opt_idx, options_count=len(prompt.options) - 1)
             opt = prompt.options[opt_idx]
-            ok, err = self._exec_select_target_one(hwnd, opt, steps)
+            ok, err = self._exec_select_target_one(hwnd, opt, steps, retry=retry)
             if not ok:
                 return False, err
             if opt.action_type in ("cancel", "confirm"):
@@ -1053,7 +1098,8 @@ class MasterDuelActuator:
             if matches and matches[0].cid > 0:
                 cid = matches[0].cid
                 if is_zh:
-                    return matches[0].name, f"resolve_cid[{q}->{matches[0].name}]"
+                    name = self.db.name_in("zh", cid) or matches[0].name
+                    return name, f"resolve_cid[{q}->{name}]"
                 en_fn = getattr(self.db, "en_name_by_cid", None)
                 if callable(en_fn):
                     en_name = en_fn(cid)
@@ -1119,11 +1165,12 @@ class MasterDuelActuator:
         cancel: bool,
         steps: List[str],
         search_text: Optional[str] = None,
+        *, retry: bool = True,
     ) -> Tuple[bool, str]:
         _, _, hud, _ = self._get_live_roots()
         csl = hud.try_get("cardSelectionList")
         if not isinstance(csl, OwnedRef):
-            return False, "未找到 CardSelectionList 对象"
+            return False, tr("act.no_card_list")
 
         if cancel:
             close_btn = csl.try_get("m_CloseButton")
@@ -1143,7 +1190,7 @@ class MasterDuelActuator:
                     c = _vp_center(dbtn)
                     if c is not None and 0 < c[0] < cw and 0 < c[1] < ch:
                         return self._click_button(hwnd, dbtn, "ListDecide(0)", steps, post_wait=0.35)
-            return False, "min_select=0 确认失败：未找到可见的确认按钮 (m_DecideButton)"
+            return False, tr("act.list_confirm_failed")
 
         # CardDeclare search input (m_InputFiled)
         refreshed_targets: Optional[List[Tuple[int, str]]] = None
@@ -1152,7 +1199,7 @@ class MasterDuelActuator:
             if not isinstance(inp, OwnedRef):
                 inp = csl.try_get("m_InputField")
             if not isinstance(inp, OwnedRef):
-                return False, "当前选卡列表不支持搜索输入 (未找到 m_InputFiled)"
+                return False, tr("act.list_no_search")
 
             effective_text, lang_note = self._resolve_declare_search_text(search_q)
             if lang_note:
@@ -1162,7 +1209,7 @@ class MasterDuelActuator:
             # Click the actual InputFieldWidget button, then clear with CTRL+A + BACKSPACE and type search text.
             inp_btn = self._find_csl_input_button(csl, inp) if isinstance(csl, OwnedRef) and isinstance(inp, OwnedRef) else None
             if inp_btn is None:
-                return False, "未找到卡片宣言搜索输入框 (m_InputFiled) 的有效屏幕坐标"
+                return False, tr("act.declare_no_input")
 
             ok_inp, err_inp = self._click_button(
                 hwnd, inp_btn, "DeclareInput", steps, strict_hover=False, post_wait=0.25
@@ -1205,17 +1252,17 @@ class MasterDuelActuator:
                         di = gd.try_get("dataindex", gi)
                         di = di if isinstance(di, int) else gi
                         cid = gd.try_get("cardid", 0)
-                        lbl = self.db.name_by_cid(cid) if isinstance(cid, int) and cid > 0 else f"项#{di}"
+                        lbl = self.db.name_by_cid(cid) if isinstance(cid, int) and cid > 0 else tr("prompt.item", number=di)
                         refreshed_targets.append((di, lbl))
                     break
                 tbl_now = self._read_list_item_table(csl, prefer_vertical=is_vert_now)
                 if tbl_now:
-                    refreshed_targets = [(k, f"筛选结果#{i}") for i, k in enumerate(sorted(tbl_now.keys()))]
+                    refreshed_targets = [(k, tr("act.filter_result", number=i)) for i, k in enumerate(sorted(tbl_now.keys()))]
                     break
                 time.sleep(0.12)
 
             if not refreshed_targets:
-                return False, f"搜索「{effective_text}」后未匹配到任何可宣言卡片"
+                return False, tr("act.declare_no_match", effective_text=effective_text)
             if not chosen_indices:
                 chosen_indices = [0]
 
@@ -1230,15 +1277,19 @@ class MasterDuelActuator:
             _, _, hud, _ = self._get_live_roots()
             csl = hud.try_get("cardSelectionList")
             if not isinstance(csl, OwnedRef):
-                return False, "CardSelectionList 已关闭"
+                return False, tr("act.list_closed")
 
             if refreshed_targets is not None:
                 if not (0 <= opt_idx < len(refreshed_targets)):
-                    return False, f"筛选结果编号越界: {opt_idx} (有效范围 0..{len(refreshed_targets) - 1})"
+                    return False, tr(
+                        "act.filter_out_of_range",
+                        opt_idx=opt_idx,
+                        refreshed_targets_count=len(refreshed_targets) - 1,
+                    )
                 ui_idx, item_label = refreshed_targets[opt_idx]
             else:
                 if not (0 <= opt_idx < len(prompt.options)):
-                    return False, f"列表选项编号越界: {opt_idx} (有效范围 0..{len(prompt.options) - 1})"
+                    return False, tr("act.list_out_of_range", opt_idx=opt_idx, options_count=len(prompt.options) - 1)
                 opt = prompt.options[opt_idx]
                 item_label = opt.label
                 if "ui_idx" in opt.meta and isinstance(opt.meta["ui_idx"], int):
@@ -1392,7 +1443,7 @@ class MasterDuelActuator:
                 time.sleep(0.25)
 
             if target_btn is None:
-                return False, f"在选卡列表中未能定位到项 ui_idx={ui_idx} ({item_label})"
+                return False, tr("act.list_item_not_found", ui_idx=ui_idx, item_label=item_label)
 
             ok, err = self._click_button(hwnd, target_btn, f"ListItem[{ui_idx}:{item_label}]", steps, post_wait=0.3)
             if not ok:
@@ -1403,13 +1454,15 @@ class MasterDuelActuator:
                 time.sleep(0.4)
                 state = self._list_item_ticked(ui_idx)
             if state is False:
+                if not retry:
+                    return False, tr("act.list_item_not_ticked", item_label=item_label)
                 ok, err = self._click_button(
-                    hwnd, target_btn, f"补点:ListItem[{ui_idx}:{item_label}]", steps, post_wait=0.5
+                    hwnd, target_btn, tr("act.reclick", step=f"ListItem[{ui_idx}:{item_label}]"), steps, post_wait=0.5
                 )
                 if not ok:
                     return False, err
                 if self._list_item_ticked(ui_idx) is False:
-                    return False, f"列表项 {item_label} 点了两次仍未勾选，未点确认"
+                    return False, tr("act.list_item_not_ticked", item_label=item_label)
 
         # Click m_DecideButton or m_DecisionButton if the list uses a confirm button and is still awaiting decision
         time.sleep(0.15)
@@ -1514,7 +1567,7 @@ class MasterDuelActuator:
     def _exec_pulldown_dialog(
         self, hwnd: int, chosen_opts: List[PromptOption], steps: List[str], all_opts: Optional[List[PromptOption]] = None
     ) -> Tuple[bool, str]:
-        all_low = {(o.label or "").strip().lower() for o in (all_opts or chosen_opts)}
+        all_low = {(o.match_text or o.label or "").strip().lower() for o in (all_opts or chosen_opts)}
         _, _, cw, ch = self.win.get_client_geometry(hwnd)
         # PullDownScroll visible mask sits in ~38%..72% of viewport height;
         # items outside this band are clipped by the ScrollRect mask.
@@ -1523,7 +1576,7 @@ class MasterDuelActuator:
         for opt in chosen_opts:
             raw_idx = int(opt.meta.get("raw_idx", opt.index))
             want_lbl = (opt.label or "").strip()
-            want_low = want_lbl.lower()
+            want_low = (opt.match_text or want_lbl).lower()
             clicked_ok = False
             prev_sig: Optional[Tuple[Any, ...]] = None
             stalled = 0
@@ -1635,7 +1688,7 @@ class MasterDuelActuator:
                 time.sleep(0.24)
 
             if not clicked_ok:
-                return False, f"未能在 pullDownDialog 中点击第 {raw_idx} 项 ({want_lbl})"
+                return False, tr("act.pulldown_failed", raw_idx=raw_idx, want_lbl=want_lbl)
 
         # Click decideButton / okButton if still showing and interactable
         time.sleep(0.12)
@@ -1686,7 +1739,7 @@ class MasterDuelActuator:
                 cand_btns = [b for _, b in sel_btns]
 
             if not (0 <= raw_idx < len(cand_btns)):
-                return False, f"未找到 {dname} 第 {raw_idx} 项按钮 (共发现 {len(cand_btns)} 个)"
+                return False, tr("act.dialog_item_not_found", dname=dname, raw_idx=raw_idx, cand_btns_count=len(cand_btns))
             ok, err = self._click_button(
                 hwnd, cand_btns[raw_idx], f"{dname}[{raw_idx}]", steps, strict_hover=False, post_wait=0.25
             )
@@ -1730,7 +1783,7 @@ class MasterDuelActuator:
             if not want_yes:
                 self._right_click_cancel(hwnd, steps, "confirm_no_fallback")
                 return True, ""
-            return False, "未找到 ConfirmDialog 确认按钮"
+            return False, tr("act.no_confirm_button")
 
         # 2. Ok Dialog
         odlg = worker.try_get("okDialog")
@@ -1745,7 +1798,7 @@ class MasterDuelActuator:
                 btn = _extract_selection_button(it)
                 if btn is not None and _vp_center(btn) is not None:
                     return self._click_button(hwnd, btn, "OkDialog", steps, post_wait=0.35)
-            return False, "未找到 OkDialog 确认按钮"
+            return False, tr("act.no_ok_button")
 
         # 3. Info Dialog
         idlg = worker.try_get("infoDialog")
@@ -1760,7 +1813,7 @@ class MasterDuelActuator:
                 btn = _extract_selection_button(it)
                 if btn is not None and _vp_center(btn) is not None:
                     return self._click_button(hwnd, btn, "InfoDialogOk", steps, post_wait=0.35)
-            return False, "未找到 InfoDialog 确认按钮"
+            return False, tr("act.no_info_button")
 
         # 4. Select Dialog (multi-choice effect tabs + decideButton)
         sdlg = worker.try_get("selectDialog")
@@ -1787,7 +1840,7 @@ class MasterDuelActuator:
             tab_pairs.sort(key=lambda p: p[0])
             tab_btns = [p[1] for p in tab_pairs]
             if not (0 <= raw_idx < len(tab_btns)):
-                return False, f"未找到 SelectDialog 第 {raw_idx} 项选项卡按钮 (共发现 {len(tab_btns)} 个)"
+                return False, tr("act.no_select_tab", raw_idx=raw_idx, tab_btns_count=len(tab_btns))
             ok, err = self._click_button(hwnd, tab_btns[raw_idx], f"SelectTab[{raw_idx}]", steps, post_wait=0.25)
             if not ok:
                 return False, err
@@ -1853,7 +1906,7 @@ class MasterDuelActuator:
                         return self._click_button(hwnd, dbtn, "SelStandDecide", steps, strict_hover=False, post_wait=0.35)
                     return True, ""
 
-        return False, "当前没有活跃的可操作弹窗 (confirmDialog/okDialog/infoDialog/selectDialog/pullDown/dice/coin/selStand)"
+        return False, tr("act.no_dialog")
 
     def _exec_timing_or_chain(
         self, hwnd: int, prompt: PendingPrompt, opt: PromptOption, steps: List[str]
@@ -1883,7 +1936,7 @@ class MasterDuelActuator:
         # Activating / summoning during timing window
         if cdlg_showing:
             # First click "Yes" on confirmDialog; if multiple cards exist it opens a list/card menu next
-            return self._exec_dialog(hwnd, PromptOption(index=0, action_type="dialog", label="是"), steps)
+            return self._exec_dialog(hwnd, PromptOption(index=0, action_type="dialog", label=tr("act.yes")), steps)
         if csl_visible and isinstance(csl, OwnedRef):
             # Prefer matching by uid via listIndexForEngine -> currentListData.itemUids; fallback to cardid
             lst_uids: List[Any] = []
@@ -1948,21 +2001,21 @@ class MasterDuelActuator:
     def set_chain_mode(self, mode: str) -> ActionResult:
         """Switch the duel chain confirmation toggle (auto / on / off) if interactive."""
         if not IS_WINDOWS:
-            return ActionResult(ok=False, message="仅支持 Windows 原生 Python")
+            return ActionResult(ok=False, message=tr("act.windows_only_native"))
         # Verified live on YgomGame.Duel.ActivateConfirmToggle:
         #   0 -> autoIconImage, 1 -> offIconImage, 2 -> onIconImage
         target_map = {"auto": 0, "off": 1, "on": 2}
         key = mode.strip().lower()
         if key not in target_map:
-            return ActionResult(ok=False, message=f"无效模式: {mode}，支持 auto / on / off")
+            return ActionResult(ok=False, message=tr("act.bad_mode", mode=mode))
         want = target_map[key]
 
         ok, err = self.reader.ensure_connected()
         if not ok or self.reader._pid is None:
-            return ActionResult(ok=False, message=err or "未连接到 masterduel.exe")
+            return ActionResult(ok=False, message=err or tr("act.not_connected"))
         hwnd = self.win.find_window(self.reader._pid)
         if not hwnd:
-            return ActionResult(ok=False, message="未找到可见的 Master Duel 窗口")
+            return ActionResult(ok=False, message=tr("act.no_visible_window"))
 
         steps: List[str] = []
         mode_names = {0: "AUTO", 1: "OFF", 2: "ON"}
@@ -1973,29 +2026,29 @@ class MasterDuelActuator:
                 return ActionResult(ok=False, message=str(exc), steps=steps)
             at = hud.try_get("activateToggle")
             if not isinstance(at, OwnedRef):
-                return ActionResult(ok=False, message="未找到 ActivateConfirmToggle 组件")
+                return ActionResult(ok=False, message=tr("act.no_chain_toggle"))
             cur = at.try_get("buttonMode", 0)
             if cur == want:
                 return ActionResult(
                     ok=True,
-                    message=f"连锁时点开关已处于 {mode_names[want]}",
+                    message=tr("act.chain_mode_already", mode_names=mode_names[want]),
                     chosen_label=mode_names[want],
                     steps=steps,
                 )
             btn = at.try_get("button")
             if not isinstance(btn, OwnedRef):
-                return ActionResult(ok=False, message="连锁开关按钮不可用")
+                return ActionResult(ok=False, message=tr("act.chain_toggle_unavailable"))
             if not bool(btn.try_get("_interactable", False)):
                 return ActionResult(
                     ok=False,
-                    message="连锁开关按钮当前不可交互（请在 Master Duel 决斗设置中将「发动确认」改为「切换」）",
+                    message=tr("act.chain_toggle_not_clickable"),
                     steps=steps,
                 )
             c_ok, c_err = self._click_button(hwnd, btn, f"ChainToggle({mode_names.get(cur, cur)})", steps, post_wait=0.3)
             if not c_ok:
                 return ActionResult(ok=False, message=c_err, steps=steps)
 
-        return ActionResult(ok=False, message="多次点击后仍未切换到目标模式", steps=steps)
+        return ActionResult(ok=False, message=tr("act.chain_mode_failed"), steps=steps)
 
     # ------------------------------------------------------------------
     # Public entrypoint
@@ -2013,13 +2066,14 @@ class MasterDuelActuator:
         Each answer is used at most once. Anything unexpected (other prompt, other card, choice not
         offered) ends the sequence and hands the current prompt back to the caller unanswered.
         """
+        zone = None
         if place:
-            norm = normalize_place(place)
-            if norm is None:
-                return ActionResult(ok=False, message=f"place 无法识别: {place}（可用 M0-M4、S0-S4、场地、EMZ左、EMZ右，敌方格子加前缀 敌），未点击")
-            place = norm
+            zone = normalize_place(place)
+            if zone is None:
+                return ActionResult(ok=False, message=tr("act.bad_place", place=place))
+            place = pos_short_label(*zone)
         if position and position not in _POSITIONS:
-            return ActionResult(ok=False, message=f"position 只能是 atk / def / set，收到: {position}，未点击")
+            return ActionResult(ok=False, message=tr("act.bad_position", position=position))
         if not place and not position:
             return self.execute(timeout_sec=timeout_sec, **kwargs)
 
@@ -2037,11 +2091,11 @@ class MasterDuelActuator:
             if pr is None or pr.kind not in left:
                 break
             if not pr.trigger_cid or pr.trigger_cid not in cids:
-                note = f"当前是在为另一张卡选择（{pr.summary}），预设未使用"
+                note = tr("act.preset_other_card", summary=pr.summary)
                 break
-            found = match_followup(pr, place, position)
+            found = match_followup(pr, zone, position)
             if len(found) != 1:
-                note = f"预设的 {left[pr.kind]} 不在当前可选项中，请自行选择"
+                note = tr("act.preset_not_offered", left=left[pr.kind])
                 break
             cids = {pr.trigger_cid}
             del left[pr.kind]
@@ -2053,14 +2107,14 @@ class MasterDuelActuator:
             labels.append(res.chosen_label or found[0].label)
             steps += res.steps
             if not res.ok:
-                note = "前面的步骤已执行，停在这一步"
+                note = tr("act.stopped_here")
                 break
         if left and not note:
-            note = "未用到的预设: " + ", ".join(left.values())
+            note = tr("act.preset_unused") + ", ".join(left.values())
         res.chosen_label = " → ".join(x for x in labels if x)
         res.steps = steps
         if note:
-            res.message += f"；{note}"
+            res.message += tr("act.note", note=note)
         return res
 
     def execute(
@@ -2072,17 +2126,18 @@ class MasterDuelActuator:
         timeout_sec: float = 12.0,
         search_text: Optional[str] = None,
         expect_signature: str = "",
+        sequence_check: Optional[Callable[[DuelSnapshot], str]] = None,
     ) -> ActionResult:
         if not IS_WINDOWS:
-            return ActionResult(ok=False, message="md_act 仅支持在 Windows 原生 Python 下运行")
+            return ActionResult(ok=False, message=tr("act.act_windows_only"))
 
         ok, err = self.reader.ensure_connected()
         if not ok or self.reader._pid is None:
-            return ActionResult(ok=False, message=err or "未连接到 masterduel.exe")
+            return ActionResult(ok=False, message=err or tr("act.not_connected"))
 
         hwnd = self.win.find_window(self.reader._pid)
         if not hwnd:
-            return ActionResult(ok=False, message="未找到可见的 Master Duel 窗口")
+            return ActionResult(ok=False, message=tr("act.no_visible_window"))
 
         if not self.win.input_available():
             return ActionResult(ok=False, message=_NO_INPUT_MSG, snapshot=self.reader.read_snapshot())
@@ -2090,16 +2145,20 @@ class MasterDuelActuator:
         self._wait_input_ready(timeout_sec=3.0)
         snap = self.reader.read_snapshot()
         if not snap.in_duel:
-            return ActionResult(ok=False, message="当前不在决斗中", snapshot=snap)
+            return ActionResult(ok=False, message=tr("act.not_in_duel"), snapshot=snap)
         if snap.duel_over and (snap.prompt is None or snap.prompt.kind != "DUEL_END"):
-            return ActionResult(ok=False, message="决斗已结束（等待结算按钮就绪或使用 md_ui_state 查看局外界面）", snapshot=snap)
+            return ActionResult(ok=False, message=tr("act.duel_over"), snapshot=snap)
         if snap.prompt is None:
-            return ActionResult(ok=False, message="当前没有待处理的操作时点", snapshot=snap)
+            return ActionResult(ok=False, message=tr("act.nothing_pending"), snapshot=snap)
 
         prompt = snap.prompt
         before_sig = prompt.signature
         if expect_signature and before_sig != expect_signature:
-            return ActionResult(ok=False, message="时点已变化，编号对不上新选项，未点击；请按下方新盘面重新选择", prompt_kind=prompt.kind, snapshot=snap)
+            return ActionResult(ok=False, message=tr("act.prompt_changed"), prompt_kind=prompt.kind, snapshot=snap)
+        if sequence_check is not None:
+            reason = sequence_check(snap)
+            if reason:
+                return ActionResult(ok=False, message=reason, snapshot=snap)
         picked = indices if indices is not None else ([index] if index is not None else [])
         cids = {prompt.options[i].cid for i in picked if 0 <= i < len(prompt.options)} - {0}
         if cids and prompt.kind in ("IDLE", "BATTLE", "CHECK_TIMING", "CHECK_CHAIN", "SUMMON_CHANCE"):
@@ -2115,7 +2174,7 @@ class MasterDuelActuator:
             if prompt.kind == "SELECT_LIST":
                 search_q = (search_text or "").strip() or None
                 if cancel or index == -1:
-                    chosen_label = "取消选卡"
+                    chosen_label = tr("act.label_cancel_list")
                     act_ok, act_err = self._exec_select_list(hwnd, prompt, [], True, steps)
                 else:
                     chosen = list(indices) if indices is not None else ([index] if index is not None else [])
@@ -2123,20 +2182,20 @@ class MasterDuelActuator:
                     if not chosen and not allow_empty and not search_q:
                         return ActionResult(
                             ok=False,
-                            message="SELECT_LIST 需要提供 index 或 indices（或设置 cancel=true；min_select=0 时可传 indices=[] 直接确认）",
+                            message=tr("act.list_needs_index"),
                             prompt_kind=prompt.kind,
                             snapshot=snap,
                         )
                     if search_q:
-                        chosen_label = f"搜索宣言[{search_q}]" + (f" #{chosen}" if chosen else "")
+                        chosen_label = tr("act.label_declare", search_q=search_q) + (f" #{chosen}" if chosen else "")
                     elif allow_empty:
-                        chosen_label = "选0张直接确认"
+                        chosen_label = tr("act.label_select_none")
                     else:
                         chosen_label = ", ".join(
                             prompt.options[i].label if 0 <= i < len(prompt.options) else f"#{i}" for i in chosen
                         )
                     act_ok, act_err = self._exec_select_list(
-                        hwnd, prompt, chosen, False, steps, search_text=search_q
+                        hwnd, prompt, chosen, False, steps, search_text=search_q, retry=sequence_check is None
                     )
             elif prompt.kind == "SELECT_TARGET" and indices is not None and not cancel:
                 chosen = list(indices)
@@ -2149,7 +2208,7 @@ class MasterDuelActuator:
                 if not chosen:
                     return ActionResult(
                         ok=False,
-                        message="DIALOG 多选需要提供非空 indices",
+                        message=tr("act.dialog_needs_indices"),
                         prompt_kind=prompt.kind,
                         snapshot=snap,
                     )
@@ -2157,7 +2216,7 @@ class MasterDuelActuator:
                     if not (0 <= ci < len(prompt.options)):
                         return ActionResult(
                             ok=False,
-                            message=f"选项编号 {ci} 越界，当前有效范围 0..{len(prompt.options) - 1}",
+                            message=tr("act.option_out_of_range", ci=ci, options_count=len(prompt.options) - 1),
                             prompt_kind=prompt.kind,
                             snapshot=snap,
                         )
@@ -2174,7 +2233,7 @@ class MasterDuelActuator:
                     if pass_opt is None:
                         self._right_click_cancel(hwnd, steps, "generic_cancel")
                         act_ok, act_err = True, ""
-                        chosen_label = "取消"
+                        chosen_label = tr("act.label_cancel")
                     else:
                         index = pass_opt.index
                         opt = pass_opt
@@ -2184,7 +2243,7 @@ class MasterDuelActuator:
                         elif prompt.kind == "DIALOG":
                             act_ok, act_err = self._exec_dialog(hwnd, opt, steps, prompt=prompt)
                         elif prompt.kind == "SELECT_TARGET":
-                            act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps)
+                            act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps, retry=sequence_check is None)
                         else:
                             self._right_click_cancel(hwnd, steps, "generic_cancel")
                             act_ok, act_err = True, ""
@@ -2192,14 +2251,14 @@ class MasterDuelActuator:
                     if index is None:
                         return ActionResult(
                             ok=False,
-                            message=f"需要提供选项编号 index (0..{len(prompt.options) - 1})",
+                            message=tr("act.needs_index", options_count=len(prompt.options) - 1),
                             prompt_kind=prompt.kind,
                             snapshot=snap,
                         )
                     if not (0 <= index < len(prompt.options)):
                         return ActionResult(
                             ok=False,
-                            message=f"选项编号 {index} 越界，当前有效范围 0..{len(prompt.options) - 1}",
+                            message=tr("act.option_out_of_range", ci=index, options_count=len(prompt.options) - 1),
                             prompt_kind=prompt.kind,
                             snapshot=snap,
                         )
@@ -2215,23 +2274,23 @@ class MasterDuelActuator:
                                 hwnd, int(opt.meta["target_phase"]), steps
                             )
                         else:
-                            act_ok, act_err = self._exec_card_command(hwnd, opt, steps)
+                            act_ok, act_err = self._exec_card_command(hwnd, opt, steps, retry=sequence_check is None)
                     elif prompt.kind == "SELECT_PLACE":
                         act_ok, act_err = self._exec_select_place(hwnd, opt, steps)
                     elif prompt.kind == "SELECT_STAND":
                         act_ok, act_err = self._exec_select_stand(hwnd, opt, steps)
                     elif prompt.kind == "SELECT_TARGET":
-                        act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps)
+                        act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps, retry=sequence_check is None)
                     elif prompt.kind == "DIALOG":
                         act_ok, act_err = self._exec_dialog(hwnd, opt, steps, prompt=prompt)
                     elif prompt.kind in ("CHECK_TIMING", "CHECK_CHAIN", "SUMMON_CHANCE"):
                         act_ok, act_err = self._exec_timing_or_chain(hwnd, prompt, opt, steps)
                     else:
-                        act_ok, act_err = False, f"暂不支持的操作类型: {prompt.kind}"
+                        act_ok, act_err = False, tr("act.unsupported_kind", kind=prompt.kind)
         except Exception as exc:
             return ActionResult(
                 ok=False,
-                message=f"执行异常: {exc}",
+                message=tr("act.exception", exc=exc),
                 prompt_kind=prompt.kind,
                 chosen_label=chosen_label,
                 steps=steps,
@@ -2241,7 +2300,7 @@ class MasterDuelActuator:
         if not act_ok:
             return ActionResult(
                 ok=False,
-                message=act_err or "操作执行失败",
+                message=act_err or tr("act.failed"),
                 prompt_kind=prompt.kind,
                 chosen_label=chosen_label,
                 steps=steps,
@@ -2263,7 +2322,7 @@ class MasterDuelActuator:
                     if not cur.in_duel:
                         return ActionResult(
                             ok=True,
-                            message="已退出决斗结算界面（请使用 md_ui_state 查看后续页面）",
+                            message=tr("act.left_result"),
                             prompt_kind=prompt.kind,
                             chosen_label=chosen_label,
                             steps=steps,
@@ -2272,7 +2331,7 @@ class MasterDuelActuator:
                     if not cur.duel_over and cur.needs_action and cur.prompt is not None:
                         return ActionResult(
                             ok=True,
-                            message="已重新开始决斗并进入首个时点",
+                            message=tr("act.retried"),
                             prompt_kind=prompt.kind,
                             chosen_label=chosen_label,
                             steps=steps,
@@ -2282,7 +2341,7 @@ class MasterDuelActuator:
                 if not cur.in_duel:
                     return ActionResult(
                         ok=True,
-                        message="操作已执行，已退出决斗",
+                        message=tr("act.done_left_duel"),
                         prompt_kind=prompt.kind,
                         chosen_label=chosen_label,
                         steps=steps,
@@ -2292,7 +2351,7 @@ class MasterDuelActuator:
                     if cur.prompt is not None and cur.prompt.kind == "DUEL_END":
                         return ActionResult(
                             ok=True,
-                            message="操作已执行，决斗已结束（可点击确认/重试）",
+                            message=tr("act.done_duel_over"),
                             prompt_kind=prompt.kind,
                             chosen_label=chosen_label,
                             steps=steps,
@@ -2307,7 +2366,7 @@ class MasterDuelActuator:
                     or cur.log_size != snap.log_size
                 ):
                     untouched = False
-                elif untouched and reclicks < 2 and self._reclick_if_lost(hwnd, steps):
+                elif sequence_check is None and untouched and reclicks < 2 and self._reclick_if_lost(hwnd, steps):
                     reclicks += 1
                     continue
                 if cur.needs_action and cur.prompt is not None and cur.prompt.signature != before_sig:
@@ -2323,7 +2382,8 @@ class MasterDuelActuator:
                     cur = again
                     return ActionResult(
                         ok=True,
-                        message="操作已执行并进入下一时点",
+                        message=tr("act.done_next"),
+                        advanced=True,
                         prompt_kind=prompt.kind,
                         chosen_label=chosen_label,
                         steps=steps,
@@ -2332,9 +2392,9 @@ class MasterDuelActuator:
             return ActionResult(
                 ok=True,
                 message=(
-                    "已点击，但时点一直没有变化，这一步很可能没生效，请核对盘面后重试"
+                    tr("act.no_change")
                     if untouched and not was_duel_end
-                    else "操作已发送（等待下一时点超时，返回当前最新状态）"
+                    else tr("act.sent_timeout")
                 ),
                 prompt_kind=prompt.kind,
                 chosen_label=chosen_label,
@@ -2344,7 +2404,7 @@ class MasterDuelActuator:
 
         return ActionResult(
             ok=True,
-            message="操作已执行",
+            message=tr("act.done"),
             prompt_kind=prompt.kind,
             chosen_label=chosen_label,
             steps=steps,
@@ -2370,7 +2430,7 @@ class MasterDuelActuator:
                         break
             time.sleep(0.1)
         if target_btn is None:
-            return False, "未找到已就绪的决斗结束按钮 (DuelEndOperation step!=8)"
+            return False, tr("act.no_end_button")
         return self._click_button(
             hwnd,
             target_btn,
@@ -2401,24 +2461,25 @@ class MasterDuelActuator:
         match: Optional[str] = None,
         wait_change: bool = True,
         timeout_sec: float = 10.0,
+        turn_order: Optional[str] = None,
     ) -> UIActionResult:
         """Click an active UI button (out-of-duel menus, ResultView, dialogs, coin-toss, etc.)."""
         if not IS_WINDOWS:
-            return UIActionResult(ok=False, message="Win32 执行器仅支持在 Windows 侧运行")
+            return UIActionResult(ok=False, message=tr("act.win32_only"))
         ok, err = self.reader.ensure_connected()
         if not ok or self.reader._pid is None:
-            return UIActionResult(ok=False, message=err or "未连接到 masterduel.exe")
+            return UIActionResult(ok=False, message=err or tr("act.not_connected"))
         hwnd = self.win.find_window(self.reader._pid)
         if not hwnd:
-            return UIActionResult(ok=False, message=f"未找到 masterduel.exe (PID={self.reader._pid}) 窗口")
+            return UIActionResult(ok=False, message=tr("act.no_window", pid=self.reader._pid))
 
         ui_snap = self.read_ui(include_duel_field=False)
         if not ui_snap.connected:
-            return UIActionResult(ok=False, message=ui_snap.error or "读取 UI 状态失败", ui_snapshot=ui_snap)
+            return UIActionResult(ok=False, message=ui_snap.error or tr("act.ui_read_failed"), ui_snapshot=ui_snap)
         if not ui_snap.buttons:
             return UIActionResult(
                 ok=False,
-                message=f"当前界面 [{ui_snap.top_view}] 没有可点击的活跃按钮（可能正在过场或加载中）",
+                message=tr("act.ui_no_buttons", top_view=ui_snap.top_view),
                 ui_snapshot=ui_snap,
             )
 
@@ -2427,7 +2488,7 @@ class MasterDuelActuator:
             if not (0 <= index < len(ui_snap.buttons)):
                 return UIActionResult(
                     ok=False,
-                    message=f"按钮编号 {index} 越界，当前有效范围 0..{len(ui_snap.buttons) - 1}",
+                    message=tr("act.ui_out_of_range", index=index, buttons_count=len(ui_snap.buttons) - 1),
                     ui_snapshot=ui_snap,
                 )
             target = ui_snap.buttons[index]
@@ -2435,12 +2496,12 @@ class MasterDuelActuator:
             q = match.strip().lower()
             # Exact label or text match first, then substring match on label / texts / go_path / group
             for b in ui_snap.buttons:
-                if b.label.lower() == q or any(t.lower() == q for t in b.texts):
+                if q in (b.label.lower(), b.match_label.lower()) or any(t.lower() == q for t in b.texts):
                     target = b
                     break
             if target is None:
                 for b in ui_snap.buttons:
-                    hay = f"{b.label} {' '.join(b.texts)} {b.go_path} {b.group}".lower()
+                    hay = f"{b.label} {b.match_label} {' '.join(b.texts)} {b.go_path} {b.group}".lower()
                     if q in hay:
                         target = b
                         break
@@ -2448,18 +2509,25 @@ class MasterDuelActuator:
                 avail = ", ".join(f"{b.index}:{b.label}" for b in ui_snap.buttons[:12])
                 return UIActionResult(
                     ok=False,
-                    message=f"未在当前界面 [{ui_snap.top_view}] 找到匹配 '{match}' 的按钮。当前可用: {avail}",
+                    message=tr("act.ui_no_match", top_view=ui_snap.top_view, match=match, avail=avail),
                     ui_snapshot=ui_snap,
                 )
         else:
             return UIActionResult(
                 ok=False,
-                message="需要提供按钮编号 index 或匹配关键字 match",
+                message=tr("act.ui_needs_target"),
                 ui_snapshot=ui_snap,
             )
 
+        if turn_order is not None and not (
+            turn_order in ("first", "second") and wait_change
+            and ui_snap.top_view == "ColosseumInfoViewController"
+            and any(t.strip().lower() in ("标准", "standard") for t in ui_snap.dialog_texts)
+            and target.group == "ColosseumInfo" and target.match_label.strip() == "DUEL"
+        ):
+            return UIActionResult(ok=False, message=tr("act.turn_order_unsupported"), ui_snapshot=ui_snap)
         if target.btn_ref is None:
-            return UIActionResult(ok=False, message=f"按钮 [{target.label}] 引用无效", ui_snapshot=ui_snap)
+            return UIActionResult(ok=False, message=tr("act.ui_bad_reference", label=target.label), ui_snapshot=ui_snap)
 
         before_sig = ui_snap.signature
         steps: List[str] = []
@@ -2469,12 +2537,14 @@ class MasterDuelActuator:
         if not click_ok:
             return UIActionResult(
                 ok=False,
-                message=click_err or "UI 按钮点击失败",
+                message=click_err or tr("act.ui_click_failed"),
                 chosen_label=target.label,
                 steps=steps,
                 ui_snapshot=self.read_ui(),
             )
 
+        if turn_order is not None:
+            return self._choose_turn_once(hwnd, turn_order, steps)
         if wait_change:
             deadline = time.monotonic() + max(0.5, min(timeout_sec, 45.0))
             latest = ui_snap
@@ -2488,7 +2558,7 @@ class MasterDuelActuator:
                     if latest.in_duel and not latest.duel_over and latest.top_view == "DuelClient":
                         return UIActionResult(
                             ok=True,
-                            message="已点击并进入决斗界面（请切换使用 md_wait_timing / md_get_board / md_act）",
+                            message=tr("act.ui_entered_duel"),
                             chosen_label=target.label,
                             steps=steps,
                             ui_snapshot=latest,
@@ -2498,15 +2568,15 @@ class MasterDuelActuator:
                         latest = self.read_ui()
                         return UIActionResult(
                             ok=True,
-                            message=f"已点击 [{target.label}] 并进入 [{latest.top_view}]",
+                            message=tr("act.ui_entered", label=target.label, top_view=latest.top_view),
                             chosen_label=target.label,
                             steps=steps,
                             ui_snapshot=latest,
                         )
             msg = (
-                f"已点击 [{target.label}]（界面已切换但仍在加载中）"
+                tr("act.ui_loading", label=target.label)
                 if changed_once
-                else f"已点击 [{target.label}]（界面未在超时内变化，返回最新状态）"
+                else tr("act.ui_no_change", label=target.label)
             )
             return UIActionResult(
                 ok=True,
@@ -2518,28 +2588,77 @@ class MasterDuelActuator:
 
         return UIActionResult(
             ok=True,
-            message=f"已点击 [{target.label}]",
+            message=tr("act.ui_clicked", label=target.label),
             chosen_label=target.label,
             steps=steps,
             ui_snapshot=self.read_ui(),
         )
 
+    def _choose_turn_once(self, hwnd: int, order: str, steps: List[str]) -> UIActionResult:
+        """Consume a preference inside this click only. Never submit another match."""
+        deadline = time.monotonic() + 45.0
+        entered = False
+        latest = None
+        reason = tr("act.turn_timeout")
+        while time.monotonic() < deadline:
+            latest = self.read_ui()
+            if not latest.connected or latest.in_duel or latest.dialog_stack:
+                reason = tr("act.turn_interrupted")
+                break
+            # A frame without an active page is normal between matching and the toss.
+            if latest.top_view in ("", "Unknown") and not latest.buttons:
+                time.sleep(0.08)
+                continue
+            if any("对手正在选择" in t for t in latest.dialog_texts):
+                reason = tr("act.turn_opponent")
+                break
+            if latest.top_view == "ColosseumInfoViewController" and not entered:
+                time.sleep(0.08)
+                continue
+            if latest.top_view not in ("PvpMenuMatchingViewController", "DuelStartViewController"):
+                reason = tr("act.turn_left_queue")
+                break
+            entered = True
+            choices = {}
+            for b in latest.buttons:
+                node = b.go_path.rsplit("/", 1)[-1]
+                for key, path, labels in (
+                    ("first", "ButtonFirst", ("先攻", "Going First")),
+                    ("second", "ButtonSecond", ("后攻", "Going Second")),
+                ):
+                    if node == path or b.match_label.strip() in labels or any(t in labels for t in b.texts):
+                        choices.setdefault(key, []).append(b)
+            if all(len(choices.get(k, [])) == 1 for k in ("first", "second")):
+                b = choices[order][0]
+                if b.btn_ref is None or choices["first"][0] is choices["second"][0]:
+                    reason = tr("act.turn_ambiguous")
+                    break
+                ok, err = self._click_button(hwnd, b.btn_ref, f"UI({b.label})", steps,
+                                             strict_hover=True, post_wait=0.12)
+                reason = tr("act.turn_chosen", label=b.label) if ok else tr("act.turn_unconfirmed", error=err)
+                latest = self.read_ui()
+                break
+            time.sleep(0.08)
+        # The queue click succeeded even if the opponent got to choose.
+        return UIActionResult(ok=True, message=tr("act.turn_result", reason=reason),
+                              chosen_label="DUEL", steps=steps, ui_snapshot=latest)
+
     def surrender(self, wait_end: bool = True, timeout_sec: float = 15.0) -> ActionResult:
         """Safely surrender the current duel: DuelHUD menu -> SurrenderButton -> CommonDialog Confirm."""
         if not IS_WINDOWS:
-            return ActionResult(ok=False, message="Win32 执行器仅支持在 Windows 侧运行")
+            return ActionResult(ok=False, message=tr("act.win32_only"))
         ok, err = self.reader.ensure_connected()
         if not ok or self.reader._pid is None:
-            return ActionResult(ok=False, message=err or "未连接到 masterduel.exe")
+            return ActionResult(ok=False, message=err or tr("act.not_connected"))
         hwnd = self.win.find_window(self.reader._pid)
         if not hwnd:
-            return ActionResult(ok=False, message=f"未找到 masterduel.exe (PID={self.reader._pid}) 窗口")
+            return ActionResult(ok=False, message=tr("act.no_window", pid=self.reader._pid))
 
         snap = self.reader.read_snapshot()
         if not snap.in_duel:
-            return ActionResult(ok=False, message="当前不在决斗中，无需投降", snapshot=snap)
+            return ActionResult(ok=False, message=tr("surrender.not_in_duel"), snapshot=snap)
         if snap.duel_over:
-            return ActionResult(ok=False, message="当前决斗已经结束", snapshot=snap)
+            return ActionResult(ok=False, message=tr("surrender.already_over"), snapshot=snap)
 
         steps: List[str] = []
         _, _, cw, ch = self.win.get_client_geometry(hwnd)
@@ -2555,13 +2674,13 @@ class MasterDuelActuator:
             if menu_btn is None:
                 return ActionResult(
                     ok=False,
-                    message="未找到决斗左上角菜单按钮（可能当前处于不可打开菜单的演出/弹窗中）",
+                    message=tr("surrender.no_menu_button"),
                     steps=steps,
                     snapshot=snap,
                 )
             ok1, err1 = self._click_button(hwnd, menu_btn, "DuelMenu", steps, post_wait=0.5)
             if not ok1:
-                return ActionResult(ok=False, message=f"打开局内菜单失败: {err1}", steps=steps, snapshot=snap)
+                return ActionResult(ok=False, message=tr("surrender.menu_failed", error=err1), steps=steps, snapshot=snap)
 
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
@@ -2576,20 +2695,20 @@ class MasterDuelActuator:
                 (
                     b
                     for b in ui.buttons
-                    if "SurrenderButton" in b.go_path or "投降" in b.label or "surrender" in b.label.lower()
+                    if "SurrenderButton" in b.go_path or "投降" in b.match_label or "surrender" in b.match_label.lower()
                 ),
                 None,
             )
             if sur_btn is None or sur_btn.btn_ref is None:
                 return ActionResult(
                     ok=False,
-                    message="在局内菜单中未找到「投降」按钮（可能处于不允许投降的教学/演出局）",
+                    message=tr("surrender.no_button"),
                     steps=steps,
                     snapshot=snap,
                 )
             ok2, err2 = self._click_button(hwnd, sur_btn.btn_ref, "SurrenderButton", steps, post_wait=0.5)
             if not ok2:
-                return ActionResult(ok=False, message=f"点击「投降」按钮失败: {err2}", steps=steps, snapshot=snap)
+                return ActionResult(ok=False, message=tr("surrender.click_failed", error=err2), steps=steps, snapshot=snap)
 
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
@@ -2604,10 +2723,7 @@ class MasterDuelActuator:
                 (
                     b
                     for b in ui.buttons
-                    if any(
-                        k in b.label.lower()
-                        for k in ("是", "确定", "确认", "yes", "ok", "surrender")
-                    )
+                    if button_has(b, ("是", "确定", "确认", "yes", "ok", "surrender"))
                 ),
                 None,
             )
@@ -2617,17 +2733,17 @@ class MasterDuelActuator:
             if yes_btn is None or yes_btn.btn_ref is None:
                 return ActionResult(
                     ok=False,
-                    message="未在投降确认弹窗中找到「是」按钮",
+                    message=tr("surrender.no_yes_button"),
                     steps=steps,
                     snapshot=snap,
                 )
             ok3, err3 = self._click_button(hwnd, yes_btn.btn_ref, f"Confirm({yes_btn.label})", steps, post_wait=0.6)
             if not ok3:
-                return ActionResult(ok=False, message=f"点击投降确认失败: {err3}", steps=steps, snapshot=snap)
+                return ActionResult(ok=False, message=tr("surrender.confirm_failed", error=err3), steps=steps, snapshot=snap)
         else:
             return ActionResult(
                 ok=False,
-                message="点击投降后未出现确认弹窗",
+                message=tr("surrender.no_dialog"),
                 steps=steps,
                 snapshot=snap,
             )
@@ -2642,42 +2758,42 @@ class MasterDuelActuator:
                 if not cur.in_duel:
                     return ActionResult(
                         ok=True,
-                        message="已投降并退出决斗",
+                        message=tr("surrender.done_left"),
                         prompt_kind="SURRENDER",
-                        chosen_label="投降",
+                        chosen_label=tr("surrender.label"),
                         steps=steps,
                         snapshot=cur,
                     )
                 if cur.duel_over and cur.prompt is not None and cur.prompt.kind == "DUEL_END":
                     return ActionResult(
                         ok=True,
-                        message="已投降，决斗结束（可执行 md_act(0) 点击确认退出结算）",
+                        message=tr("surrender.done"),
                         prompt_kind="DUEL_END",
-                        chosen_label="投降",
+                        chosen_label=tr("surrender.label"),
                         steps=steps,
                         snapshot=cur,
                     )
             return ActionResult(
                 ok=True,
-                message="已发送投降指令（等待结算就绪超时，返回最新状态）",
+                message=tr("surrender.sent_timeout"),
                 prompt_kind="SURRENDER",
-                chosen_label="投降",
+                chosen_label=tr("surrender.label"),
                 steps=steps,
                 snapshot=last_snap,
             )
 
         return ActionResult(
             ok=True,
-            message="已发送投降指令",
+            message=tr("surrender.sent"),
             prompt_kind="SURRENDER",
-            chosen_label="投降",
+            chosen_label=tr("surrender.label"),
             steps=steps,
             snapshot=self.reader.read_snapshot(),
         )
 
     def _resolve_hwnd(self) -> Tuple[Optional[int], str]:
         if not IS_WINDOWS:
-            return None, "Win32 仅支持在 Windows 侧运行"
+            return None, tr("act.win32_side")
         pid = self.reader._pid
         if pid is not None:
             hwnd = self.win.find_window(pid)
@@ -2693,10 +2809,10 @@ class MasterDuelActuator:
 
         pid = find_masterduel_pid()
         if pid is None:
-            return None, err or "未找到 masterduel.exe 进程"
+            return None, err or tr("act.no_process")
         hwnd = self.win.find_window(pid)
         if not hwnd:
-            return None, f"未找到 masterduel.exe (PID={pid}) 窗口"
+            return None, tr("act.no_window", pid=pid)
         return hwnd, ""
 
     def screenshot(

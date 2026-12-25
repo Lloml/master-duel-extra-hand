@@ -11,7 +11,7 @@ Master Duel Extra Hand 是一个 MCP Server，接入 Claude Desktop、Cursor 等
 - **场面播报**：读取场上、手牌、墓地、除外区和连锁，整理成文字，可配合读屏软件使用
 - **代为操作**：召唤、发动效果、选格子、选目标、连锁、切换阶段、投降
 - **等待时点**：对手回合自动等待，轮到己方操作时返回
-- **卡片查询**：按卡名或卡密查询中文效果
+- **卡片查询**：按中文或英文卡名、卡密或 Master Duel 卡片编号查询效果
 - **卡组编辑**：新建、复制、搜卡、加减卡，支持按 YDK 批量导入
 - **持卡管理**：查询持有数和各稀有度的尘，计算缺卡的合成费用，合成与分解卡片
 - **菜单操作**：启动和关闭游戏，点击主界面、Solo、结算页等界面的按钮
@@ -34,7 +34,7 @@ Master Duel Extra Hand 是一个 MCP Server，接入 Claude Desktop、Cursor 等
    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Web.Extensions.dll /out:bin\MD.MemoryHost.exe native\MemoryHost.cs
    ```
 
-3. 下载中文卡库，约 11 MB。新卡上线后重新运行即可更新：
+3. 下载中英文卡库，约 19 MB（命令后加 `zh` 或 `en` 则只下一种）。新卡上线后重新运行即可更新：
 
    ```powershell
    python fetch_data.py
@@ -79,13 +79,19 @@ Master Duel Extra Hand 是一个 MCP Server，接入 Claude Desktop、Cursor 等
 
 仅读取己方可见的牌，不读取对手未公开的信息；不修改游戏文件，不注入；按指令模拟鼠标点击。
 
+## 语言
+
+默认跟随 Windows 显示语言：中文系统输出中文，其他系统输出英文。也可以用环境变量 `EXTRA_HAND_LANG` 指定 `zh` 或 `en`，例如在 MCP 配置的 `"args"` 旁加上 `"env": {"EXTRA_HAND_LANG": "zh"}`。不要求与游戏语言一致。
+
+添加新语言时，复制 `md_mcp/locales/en.json` 并翻译，把 `meta.card_data` 改为 [ygopro-database/locales](https://github.com/mycard/ygopro-database/tree/master/locales) 下对应的目录名（没有则留空）。`python -m md_mcp.i18n` 会列出尚未翻译的条目。
+
 ## 工具与命令行
 
-共 19 个 MCP 工具，参数见各工具的说明。
+共 20 个 MCP 工具，参数见各工具的说明。
 
 | 类别 | 工具 |
 | --- | --- |
-| 决斗 | `md_status` `md_get_board` `md_act` `md_wait_timing` `md_get_card` `md_set_chain_mode` `md_surrender` `md_reset_seen` |
+| 决斗 | `md_status` `md_get_board` `md_act` `md_sequence` `md_wait_timing` `md_get_card` `md_set_chain_mode` `md_surrender` `md_reset_seen` |
 | 卡组 | `md_deck_list` `md_deck_detail` `md_card_inventory` `md_deck_edit_state` `md_deck_edit_act` |
 | 界面 | `md_ui_state` `md_ui_click` `md_screenshot` `md_custom_input` |
 | 启停 | `md_launch_game` `md_close_game` |
@@ -100,10 +106,14 @@ python md_ctl.py act 0
 python md_ctl.py card 灰流丽
 ```
 
+### 串行执行短操作
+
+`md_sequence` 可按顺序执行事先定好的最多 16 步，例如通常召唤后选择格子。每一步开始前重新核对场面，出现对方连锁等与预定不符的情况时立即停止。需要手动停止时，在另一个终端运行 `python md_ctl.py stop-sequence`。
+
 ## 致谢
 
 - [yugioh-md-calculator](https://github.com/414226297/yugioh-md-calculator)（璀璨星空）：内存读取程序 `native/MemoryHost.cs`，MIT 许可，原文见 `native/LICENSE.yugioh-md-calculator`
-- [mycard/ygopro-database](https://github.com/mycard/ygopro-database)：中文卡库
+- [mycard/ygopro-database](https://github.com/mycard/ygopro-database)：中英文卡库
 - [百鸽](https://ygocdb.com)：卡号对照
 
 卡片数据在安装时从上述来源下载，不随仓库分发。

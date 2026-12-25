@@ -25,6 +25,7 @@ from md_mcp.deck import (
     format_editor_state,
     format_inventory_search,
 )
+from md_mcp.i18n import tr
 from md_mcp.il2cpp import (
     OwnedContext,
     OwnedRef,
@@ -35,7 +36,8 @@ from md_mcp.il2cpp import (
 from md_mcp.constants import SUPPORTED_LAYOUTS
 from md_mcp.launcher import close_game, launch_game
 from md_mcp.reader import MasterDuelReader
-from md_mcp.server import run_stdio_server
+from md_mcp.server import MasterDuelMCPServer, run_stdio_server
+from md_mcp.sequence import request_stop
 from md_mcp.ui_tree import format_ui_snapshot
 
 
@@ -135,7 +137,7 @@ def main() -> int:
 
     sub.add_parser("status", help="Show Master Duel process and duel status")
 
-    p_board = sub.add_parser("board", help="Show compact Chinese duel board & legal actions")
+    p_board = sub.add_parser("board", help="Show compact duel board & legal actions")
     p_board.add_argument("--extra", action="store_true", help="Include my Extra Deck list")
     p_board.add_argument("--json", action="store_true", help="Output structured JSON")
 
@@ -145,14 +147,18 @@ def main() -> int:
     p_wait.add_argument("--immediate", action="store_true", help="Return immediately if already actionable")
     p_wait.add_argument("--extra", action="store_true", help="Include my Extra Deck list")
 
-    p_card = sub.add_parser("card", help="Look up Chinese card info by cid / password / keyword")
-    p_card.add_argument("query", help="MD cid, YGOPro password, or Chinese keyword")
+    p_card = sub.add_parser("card", help="Look up card info by cid / password / keyword")
+    p_card.add_argument("query", help="MD cid, YGOPro password, or card name keyword")
     p_card.add_argument("--limit", type=int, default=5)
+
+    plan = sub.add_parser("sequence", help=tr("sequence.cli"))
+    plan.add_argument("file", type=Path, help=tr("sequence.file"))
+    sub.add_parser("stop-sequence", help=tr("sequence.stop_help"))
 
     p_act = sub.add_parser("act", help="Execute a legal action by option index (external Win32 click)")
     p_act.add_argument("target", nargs="?", default=None, help="Option index (e.g. '3'), comma list ('0,2'), or '[]' for min_select=0")
     p_act.add_argument("--search-text", default=None, help="Card name search text for CardDeclare selection list")
-    p_act.add_argument("--place", default=None, help="Pre-chosen zone for the same card (M0-M4, S0-S4, 场地, EMZ左/右, 敌M2)")
+    p_act.add_argument("--place", default=None, help=tr("cli.help_place"))
     p_act.add_argument("--position", default=None, choices=["atk", "def", "set"], help="Pre-chosen battle position for the same card")
     p_act.add_argument("--cancel", action="store_true", help="Cancel / pass current prompt")
     p_act.add_argument("--no-wait", action="store_true", help="Do not wait for next prompt")
@@ -166,11 +172,13 @@ def main() -> int:
     p_ui.add_argument("--json", action="store_true", help="Output structured JSON")
 
     p_uic = sub.add_parser("ui-click", help="Click an active UI button by index or text match")
-    p_uic.add_argument("target", help="Button index (e.g. '0') or text/path keyword (e.g. '确认')")
+    p_uic.add_argument("target", help=tr("cli.help_ui_click"))
+    p_uic.add_argument("--turn-order", choices=["first", "second"], help="Choose turn order once when queuing for a standard duel")
     p_uic.add_argument("--no-wait", action="store_true", help="Do not wait for screen transition")
     p_uic.add_argument("--timeout", type=float, default=10.0, help="Transition wait timeout in seconds")
 
     p_sur = sub.add_parser("surrender", help="Safely surrender current duel (menu -> surrender -> confirm)")
+    p_sur.add_argument("--confirm", action="store_true", help="Player has confirmed surrender for this duel")
     p_sur.add_argument("--no-wait", action="store_true", help="Do not wait for duel end screen")
     p_sur.add_argument("--timeout", type=float, default=15.0, help="Wait timeout in seconds")
 
@@ -269,6 +277,28 @@ def main() -> int:
     sub.add_parser("serve", help="Run stdio MCP server")
 
     args = parser.parse_args()
+    if args.cmd == "surrender" and not args.confirm:
+        parser.error("Surrender requires player confirmation and --confirm")
+
+    if args.cmd == "stop-sequence":
+        request_stop()
+        print(tr("sequence.stop_requested"))
+        return 0
+
+    if args.cmd == "sequence":
+        if args.pid is not None:
+            parser.error(tr("sequence.no_pid"))
+        try:
+            payload = json.loads(args.file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        server = MasterDuelMCPServer()
+        try:
+            result = server.call_tool("md_sequence", payload)
+            print(result["content"][0]["text"])
+            return int(result["isError"])
+        finally:
+            server.close()
 
     if args.cmd == "serve":
         run_stdio_server()
@@ -281,7 +311,7 @@ def main() -> int:
         if args.cmd == "card":
             cards = db.search(args.query, limit=args.limit)
             if not cards:
-                print(f"未找到卡片: {args.query}")
+                print(tr("cli.card_not_found", query=args.query))
                 return 1
             print("\n\n---\n\n".join(c.full_detail() for c in cards))
             return 0
@@ -341,7 +371,7 @@ def main() -> int:
                             break
                 snap = reader.read_snapshot(pid=args.pid)
                 text, _ = view.render(snap, db, include_extra=args.extra, commit_seen=False)
-                print(f"[等待 {int((time.monotonic() - started)*1000)}ms -> 已有待决时点]\n{text}")
+                print(tr("cli.wait_pending", monotonic=int((time.monotonic() - started)*1000), text=text))
                 return 0
             duel_over_since = None
             while time.monotonic() < deadline:
@@ -349,7 +379,7 @@ def main() -> int:
                 fast = reader.read_fast_timing(pid=args.pid)
                 sig = str(fast.get("signature") or "")
                 if not fast.get("connected"):
-                    print(f"[中断] {fast.get('error')}")
+                    print(tr("cli.interrupted", error=fast.get('error')))
                     return 1
                 if not fast.get("in_duel"):
                     if base.get("in_duel") or duel_over_since is not None:
@@ -367,11 +397,16 @@ def main() -> int:
                     time.sleep(0.06)
                     snap = reader.read_snapshot(pid=args.pid)
                     text, _ = view.render(snap, db, include_extra=args.extra, commit_seen=False)
-                    print(f"[等待 {int((time.monotonic() - started)*1000)}ms -> 捕获新时点]\n{text}")
+                    print(tr("cli.wait_new", monotonic=int((time.monotonic() - started)*1000), text=text))
                     return 0
             snap = reader.read_snapshot(pid=args.pid)
             text, _ = view.render(snap, db, include_extra=args.extra, commit_seen=False)
-            print(f"[等待 {int((time.monotonic() - started)*1000)}ms -> {'决斗结束' if duel_over_since is not None else '超时'}]\n{text}")
+            print(tr(
+                "cli.wait_ended",
+                monotonic=int((time.monotonic() - started)*1000),
+                duel_over_since=tr('common.duel_over') if duel_over_since is not None else tr('common.timeout'),
+                text=text,
+            ))
             return 0
 
         if args.cmd == "act":
@@ -399,9 +434,9 @@ def main() -> int:
                 timeout_sec=args.timeout,
                 search_text=search_text,
             )
-            print(f"[{'OK' if res.ok else 'FAIL'}] {res.message} | 动作: {res.chosen_label}")
+            print(tr("cli.result", ok='OK' if res.ok else 'FAIL', message=res.message, chosen_label=res.chosen_label))
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             if res.snapshot is not None:
                 text, _ = view.render(res.snapshot, db, include_extra=args.extra, commit_seen=False)
                 print(text)
@@ -412,7 +447,7 @@ def main() -> int:
             res = actuator.set_chain_mode(args.mode)
             print(f"[{'OK' if res.ok else 'FAIL'}] {res.message}")
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             return 0 if res.ok else 1
 
         if args.cmd == "ui":
@@ -433,6 +468,7 @@ def main() -> int:
             else:
                 match = args.target
             res = actuator.click_ui(
+                turn_order=args.turn_order,
                 index=idx,
                 match=match,
                 wait_change=not args.no_wait,
@@ -440,7 +476,7 @@ def main() -> int:
             )
             print(f"[{'OK' if res.ok else 'FAIL'}] {res.message}")
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             if res.ui_snapshot is not None:
                 print(format_ui_snapshot(res.ui_snapshot))
             return 0 if res.ok else 1
@@ -450,7 +486,7 @@ def main() -> int:
             res = actuator.surrender(wait_end=not args.no_wait, timeout_sec=args.timeout)
             print(f"[{'OK' if res.ok else 'FAIL'}] {res.message}")
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             if res.snapshot is not None:
                 text, _ = view.render(res.snapshot, db, include_extra=False, commit_seen=False)
                 print(text)
@@ -495,7 +531,7 @@ def main() -> int:
             )
             print(f"[{'OK' if res.ok else 'FAIL'}] {res.message}")
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             return 0 if res.ok else 1
 
         if args.cmd == "launch":
@@ -509,9 +545,14 @@ def main() -> int:
             )
             print(f"[{'OK' if res.ok else 'FAIL'}] {res.message}")
             if res.pid:
-                print(f"PID: {res.pid} | 界面: {res.top_view or '(加载中)'} | 耗时: {res.elapsed_sec:.1f}s")
+                print(tr(
+                    "cli.launch_info",
+                    pid=res.pid,
+                    top_view=res.top_view or tr('common.loading'),
+                    elapsed_sec=res.elapsed_sec,
+                ))
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             return 0 if res.ok else 1
 
         if args.cmd == "close":
@@ -523,7 +564,7 @@ def main() -> int:
             )
             print(f"[{'OK' if res.ok else 'FAIL'}] {res.message}")
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             return 0 if res.ok else 1
 
         if args.cmd == "decks":
@@ -595,7 +636,7 @@ def main() -> int:
             )
             print(f"[{'OK' if res.ok else 'FAIL'}] {res.message}")
             if res.steps:
-                print(f"步骤: {' -> '.join(res.steps)}")
+                print(tr("cli.steps", items=' -> '.join(res.steps)))
             if res.editor_state is not None and res.editor_state.in_editor:
                 print(format_editor_state(res.editor_state))
             return 0 if res.ok else 1
@@ -606,7 +647,7 @@ def main() -> int:
         if args.cmd == "scan-rva":
             target_pid = args.pid or find_masterduel_pid()
             if not target_pid:
-                print("Error: 未检测到运行中的 masterduel.exe 进程", file=sys.stderr)
+                print(tr("cli.no_process"), file=sys.stderr)
                 return 1
             mem, ctx = OwnedContext.connect(target_pid, force_scan=True)
             try:

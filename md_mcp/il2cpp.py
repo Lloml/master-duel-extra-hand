@@ -737,10 +737,11 @@ class OwnedContext:
     def u16(self, a: int) -> int:
         return struct.unpack("<H", self.bytes(a, 2))[0]
 
-    def cstring(self, a: int) -> str:
-        cached = self.cstr_cache.get(a)
-        if cached is not None:
-            return cached
+    def cstring(self, a: int, cached: bool = True) -> str:
+        """Read a C string. Pass cached=False for text the game can free: its address gets reused."""
+        known = self.cstr_cache.get(a) if cached else None
+        if known is not None:
+            return known
         chunks: List[bytes] = []
         i = 0
         while i < 4096:
@@ -751,7 +752,8 @@ class OwnedContext:
             if end >= 0:
                 chunks.append(b[:end])
                 text = b"".join(chunks).decode("utf-8", errors="replace")
-                self.cstr_cache[a] = text
+                if cached:
+                    self.cstr_cache[a] = text
                 return text
             chunks.append(b)
             i += length

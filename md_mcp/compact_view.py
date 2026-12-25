@@ -34,6 +34,7 @@ from .constants import (
     TYPE_TUNER,
     TYPE_XYZ,
 )
+from .i18n import LANG, SOURCE_LANG, tr
 from .state import CardSnapshot, DuelSnapshot, PendingPrompt
 
 _BOILERPLATE_RULES: List[Tuple[re.Pattern, str]] = [
@@ -62,8 +63,10 @@ _BOILERPLATE_RULES: List[Tuple[re.Pattern, str]] = [
 
 def summarize_card_desc(info: CardInfo, max_len: int = 118) -> str:
     if info.type & TYPE_NORMAL and info.type & TYPE_MONSTER:
-        return "通常怪兽(无效果)"
+        return tr("board.vanilla")
     text = " ".join(info.desc.split())
+    if LANG != SOURCE_LANG:
+        return text
     if not text:
         return ""
     for pat, repl in _BOILERPLATE_RULES:
@@ -85,13 +88,13 @@ def short_card_type(info: CardInfo) -> str:
         else:
             tags.append(f"★{info.real_level}")
         if info.type & TYPE_TUNER:
-            tags.append("调")
+            tags.append(tr("board.tag_tuner"))
         if info.type & TYPE_SYNCHRO:
-            tags.append("同调")
+            tags.append(tr("board.tag_synchro"))
         elif info.type & TYPE_FUSION:
-            tags.append("融合")
+            tags.append(tr("board.tag_fusion"))
         elif info.type & TYPE_NORMAL:
-            tags.append("通")
+            tags.append(tr("board.tag_normal"))
         atk_s = "?" if info.atk < 0 else str(info.atk)
         if info.type & TYPE_LINK:
             return f"{''.join(tags)} {atk_s}"
@@ -102,34 +105,34 @@ def short_card_type(info: CardInfo) -> str:
         return f"{''.join(tags)}{p_s} {atk_s}/{def_s}"
     if info.type & TYPE_SPELL:
         if info.type & TYPE_QUICKPLAY:
-            return "速攻魔"
+            return tr("board.spell_quick")
         if info.type & TYPE_FIELD:
-            return "场地魔"
+            return tr("board.spell_field")
         if info.type & TYPE_CONTINUOUS:
-            return "永续魔"
+            return tr("board.spell_continuous")
         if info.type & TYPE_EQUIP:
-            return "装备魔"
-        return "魔法"
+            return tr("board.spell_equip")
+        return tr("board.spell")
     if info.type & TYPE_TRAP:
         if info.type & TYPE_COUNTER:
-            return "反击陷"
+            return tr("board.trap_counter")
         if info.type & TYPE_CONTINUOUS:
-            return "永续陷"
-        return "陷阱"
-    return "卡"
+            return tr("board.trap_continuous")
+        return tr("board.trap")
+    return tr("board.card")
 
 
 def _fmt_mzone_slot(pos_id: int) -> str:
     if pos_id == POS_EMZ_LEFT:
-        return "EMZ左"
+        return tr("zone.emz_left")
     if pos_id == POS_EMZ_RIGHT:
-        return "EMZ右"
+        return tr("zone.emz_right")
     return f"M{pos_id}"
 
 
 def _fmt_szone_slot(pos_id: int) -> str:
     if pos_id == POS_FIELD:
-        return "场"
+        return tr("board.zone_field")
     return f"S{pos_id - POS_SZONE_START}"
 
 
@@ -137,22 +140,22 @@ def _fmt_field_card(c: CardSnapshot, db: CardDB) -> str:
     is_m = POS_MZONE_START <= c.pos_id <= POS_EMZ_RIGHT
     if c.cid <= 0:
         if is_m:
-            return "里(守)" if not c.is_attack else "里"
-        return "里(盖)"
+            return tr("board.facedown_defense") if not c.is_attack else tr("board.facedown")
+        return tr("board.facedown_set")
     info = db.get_by_cid(c.cid)
     name = info.name if info else f"#{c.cid}"
     if is_m:
         if not c.face_up:
-            return f"{name}(里守)"
-        pos_s = "攻" if c.is_attack else "守"
+            return tr("board.name_facedown_defense", name=name)
+        pos_s = tr("board.position_attack") if c.is_attack else tr("board.position_defense")
         atk = c.atk if (c.atk or c.org_atk or not info) else info.atk
         defn = c.defense if (c.defense or c.org_def or not info) else info.defense
         if (info and (info.type & TYPE_LINK)) or c.link_num > 0:
             arrows = info.link_arrows_str if info else ""
             arr_s = f"[{arrows}]" if arrows else ""
-            stat = f"{atk}{pos_s}{arr_s}"
+            stat = tr("board.stat_link", atk=atk, position=pos_s) + arr_s
         else:
-            stat = f"{atk}/{defn}{pos_s}"
+            stat = tr("board.stat", atk=atk, defense=defn, position=pos_s)
         ov_cnt = max(c.overlay_count, len(c.overlay_cids))
         if c.overlay_cids:
             mat_names = [db.name_by_cid(mcid) for mcid in c.overlay_cids]
@@ -169,28 +172,28 @@ def _fmt_field_card(c: CardSnapshot, db: CardDB) -> str:
                 mat_str = ",".join(shown)
                 if len(mat_str) > 30:
                     mat_str = mat_str[:29] + "…"
-            ov = f"素x{ov_cnt}[{mat_str}]"
+            ov = tr("board.materials_named", ov_cnt=ov_cnt, mat_str=mat_str)
         elif ov_cnt > 0:
-            ov = f"素x{ov_cnt}"
+            ov = tr("board.materials", ov_cnt=ov_cnt)
         else:
             ov = ""
-        dis = "[无效]" if c.disabled else ""
+        dis = tr("board.negated") if c.disabled else ""
         return f"{name}({stat}{ov}){dis}"
     # Spell / Trap / Field
     if not c.face_up:
-        return f"{name}(盖)"
-    dis = "[无效]" if c.disabled else ""
+        return tr("board.name_set", name=name)
+    dis = tr("board.negated") if c.disabled else ""
     if c.pos_id in (POS_SZONE_START, POS_SZONE_END) and info and (info.type & TYPE_PENDULUM):
         p_s = f"P{info.lscale}" if info.lscale == info.rscale else f"P{info.lscale}/{info.rscale}"
-        return f"{name}(表{p_s}){dis}"
-    return f"{name}(表){dis}"
+        return tr("board.name_faceup_scale", name=name, p_s=p_s, dis=dis)
+    return tr("board.name_faceup", name=name, dis=dis)
 
 
 def _fmt_hand_card(c: CardSnapshot, db: CardDB) -> str:
     if c.cid <= 0:
-        return "未知"
+        return tr("board.unknown")
     info = db.get_by_cid(c.cid)
-    pub = "[公开]" if c.is_public else ""
+    pub = tr("board.public") if c.is_public else ""
     if not info:
         return f"#{c.cid}{pub}"
     return f"{info.name}({short_card_type(info)}){pub}"
@@ -202,13 +205,13 @@ def _fmt_pile(cards: List[CardSnapshot], db: CardDB, max_unique: int = 10) -> st
     ordered_names: List[str] = []
     counts: Counter[str] = Counter()
     for c in reversed(cards):
-        name = db.name_by_cid(c.cid) if c.cid > 0 else "里"
+        name = db.name_by_cid(c.cid) if c.cid > 0 else tr("board.facedown")
         if name not in counts:
             ordered_names.append(name)
         counts[name] += 1
     parts = [f"{n}x{counts[n]}" if counts[n] > 1 else n for n in ordered_names[:max_unique]]
     if len(ordered_names) > max_unique:
-        parts.append(f"+{len(ordered_names) - max_unique}种")
+        parts.append(tr("board.more_kinds", ordered_names_count=len(ordered_names) - max_unique))
     return ", ".join(parts)
 
 
@@ -276,37 +279,52 @@ class CompactViewManager:
         commit_seen: bool = True,
     ) -> Tuple[str, Dict[int, str]]:
         if not snap.connected:
-            return f"[MD未连接] {snap.error or '未检测到 masterduel.exe'}", {}
+            return tr("board.not_connected", error=snap.error or tr('board.not_detected')), {}
         if not snap.in_duel:
-            views = " -> ".join(v.split(".")[-1] for v in snap.view_stack[-4:]) or "未知界面"
-            return f"[MD在线 PID={snap.pid}] 当前不在决斗中 (界面: {views})", {}
+            views = " -> ".join(v.split(".")[-1] for v in snap.view_stack[-4:]) or tr("board.unknown_view")
+            return tr("board.not_in_duel", pid=snap.pid, views=views), {}
 
         self._sync_duel(snap)
         b0, b1 = snap.boards[0], snap.boards[1]
 
-        turn_who = "我" if snap.turn_player == 0 else "敌"
+        turn_who = tr("board.side_me") if snap.turn_player == 0 else tr("board.side_opponent")
         phase_s = MD_PHASE_SHORT.get(snap.phase, snap.phase_name)
         step_s = ""
         if snap.phase == 3:
             if snap.damage_step > 0:
-                step_s = f" 伤阶{snap.damage_step}"
+                step_s = tr("board.damage_step", damage_step=snap.damage_step)
             elif snap.battle_step > 0:
-                step_s = f" 战步{snap.battle_step}"
-        mode_s = "联机" if snap.is_online else "Solo"
-        time_s = f" | 时:{snap.time_left}s" if snap.time_left > 0 else ""
+                step_s = tr("board.battle_step", battle_step=snap.battle_step)
+        mode_s = tr("board.online") if snap.is_online else "Solo"
+        time_s = tr("board.time_left", time_left=snap.time_left) if snap.time_left > 0 else ""
         tog = snap.activate_toggle_mode or snap.activate_confirm_mode
-        tog_s = f" | 连锁:{tog}" if tog else ""
-        summon_s = " [已通召]" if (snap.turn_player == 0 and b0.do_put_monst == 0) else ""
+        tog_s = tr("board.chain_mode", tog=tog) if tog else ""
+        summon_s = tr("board.normal_summoned") if (snap.turn_player == 0 and b0.do_put_monst == 0) else ""
 
         lines: List[str] = [
-            f"T{snap.turn}({turn_who}) {phase_s}{step_s} [{mode_s}]{summon_s} | "
-            f"LP 我:{snap.lp[0]} 敌:{snap.lp[1]}{time_s}{tog_s} | "
-            f"牌库 我{b0.deck_count}/手{b0.hand_count}/额{b0.extra_count} "
-            f"敌{b1.deck_count}/手{b1.hand_count}/额{b1.extra_count}"
+            tr(
+                "board.header",
+                turn=snap.turn,
+                turn_who=turn_who,
+                phase_s=phase_s,
+                step_s=step_s,
+                mode_s=mode_s,
+                summon_s=summon_s,
+                my_lp=snap.lp[0],
+                opp_lp=snap.lp[1],
+                time_s=time_s,
+                tog_s=tog_s,
+                my_deck=b0.deck_count,
+                my_hand=b0.hand_count,
+                my_extra=b0.extra_count,
+                opp_deck=b1.deck_count,
+                opp_hand=b1.hand_count,
+                opp_extra=b1.extra_count,
+            )
         ]
 
         if snap.duel_over:
-            lines.append("🏁 决斗已结束")
+            lines.append(tr("board.duel_over"))
 
         # Opponent board
         opp_m = [
@@ -321,18 +339,18 @@ class CompactViewManager:
         opp_pub_extra = [c for c in b1.extra if c.cid > 0 and (c.face_up or c.is_public)]
         opp_parts = []
         if opp_m:
-            opp_parts.append("怪:" + " ".join(opp_m))
+            opp_parts.append(tr("board.monsters") + " ".join(opp_m))
         if opp_s:
-            opp_parts.append("魔陷:" + " ".join(opp_s))
+            opp_parts.append(tr("board.spells_traps") + " ".join(opp_s))
         if opp_pub_hand:
-            opp_parts.append("公开手:" + ",".join(db.name_by_cid(c.cid) for c in opp_pub_hand))
+            opp_parts.append(tr("board.public_hand") + ",".join(db.name_by_cid(c.cid) for c in opp_pub_hand))
         if opp_pub_extra:
-            opp_parts.append("表额:" + ",".join(db.name_by_cid(c.cid) for c in opp_pub_extra[:6]))
+            opp_parts.append(tr("board.faceup_extra") + ",".join(db.name_by_cid(c.cid) for c in opp_pub_extra[:6]))
         if b1.grave:
-            opp_parts.append(f"墓({b1.grave_count}):{_fmt_pile(b1.grave, db, 6)}")
+            opp_parts.append(tr("board.graveyard", grave_count=b1.grave_count, fmt_pile=_fmt_pile(b1.grave, db, 6)))
         if b1.removed:
-            opp_parts.append(f"除({b1.removed_count}):{_fmt_pile(b1.removed, db, 4)}")
-        lines.append("敌场 | " + (" | ".join(opp_parts) if opp_parts else "空"))
+            opp_parts.append(tr("board.banished", removed_count=b1.removed_count, fmt_pile=_fmt_pile(b1.removed, db, 4)))
+        lines.append(tr("board.opponent_field") + (" | ".join(opp_parts) if opp_parts else tr("board.empty")))
 
         # Self board
         my_m = [
@@ -345,33 +363,33 @@ class CompactViewManager:
         ]
         my_parts = []
         if my_m:
-            my_parts.append("怪:" + " ".join(my_m))
+            my_parts.append(tr("board.monsters") + " ".join(my_m))
         if my_s:
-            my_parts.append("魔陷:" + " ".join(my_s))
+            my_parts.append(tr("board.spells_traps") + " ".join(my_s))
         if b0.grave:
-            my_parts.append(f"墓({b0.grave_count}):{_fmt_pile(b0.grave, db, 8)}")
+            my_parts.append(tr("board.graveyard", grave_count=b0.grave_count, fmt_pile=_fmt_pile(b0.grave, db, 8)))
         if b0.removed:
-            my_parts.append(f"除({b0.removed_count}):{_fmt_pile(b0.removed, db, 4)}")
-        lines.append("我场 | " + (" | ".join(my_parts) if my_parts else "空"))
+            my_parts.append(tr("board.banished", removed_count=b0.removed_count, fmt_pile=_fmt_pile(b0.removed, db, 4)))
+        lines.append(tr("board.my_field") + (" | ".join(my_parts) if my_parts else tr("board.empty")))
 
         # Self hand
         if b0.hand:
             hand_items = [f"[{i}]{_fmt_hand_card(c, db)}" for i, c in enumerate(b0.hand)]
-            lines.append(f"我手({len(b0.hand)}): " + " ".join(hand_items))
+            lines.append(tr("board.my_hand", hand_count=len(b0.hand)) + " ".join(hand_items))
         else:
-            lines.append("我手(0): 空")
+            lines.append(tr("board.my_hand_empty"))
 
         # Self Extra Deck (on request or first appearance)
         if include_extra and b0.extra:
-            lines.append(f"我额({len(b0.extra)}): {_fmt_pile(b0.extra, db, 15)}")
+            lines.append(tr("board.my_extra", extra_count=len(b0.extra), fmt_pile=_fmt_pile(b0.extra, db, 15)))
 
         # Active chain stack
         if snap.chain_stack:
             chain_items = [
-                f"C{c['ct']}:{'我' if c['controller'] == 0 else '敌'}{c['name']}"
+                tr("board.chain_link", number=c["ct"], side=tr("board.side_me") if c["controller"] == 0 else tr("board.side_opponent"), name=c["name"])
                 for c in snap.chain_stack
             ]
-            lines.append("当前连锁: " + " -> ".join(chain_items))
+            lines.append(tr("board.chain") + " -> ".join(chain_items))
 
         # Deduplicated new card summaries (first appearance only)
         visible_cids = self._collect_visible_cids(snap, include_extra=include_extra)
@@ -390,29 +408,34 @@ class CompactViewManager:
             self.seen_cids.update(new_notes.keys())
 
         if new_notes:
-            lines.append("新卡速览(仅首见):")
+            lines.append(tr("board.new_cards"))
             for note in new_notes.values():
                 lines.append(f"  * {note}")
 
         if snap.recent_events:
-            lines.append("近况: " + " ; ".join(snap.recent_events))
+            lines.append(tr("board.recent") + " ; ".join(snap.recent_events))
 
         # Active prompt / timing / legal actions
         pr: Optional[PendingPrompt] = snap.prompt
         if pr is not None:
-            hdr = f"待决 [{pr.kind}] {pr.summary}"
+            hdr = tr("board.pending", kind=pr.kind, summary=pr.summary)
             if pr.hint:
-                hdr += f" | 提示:{pr.hint}"
-            if pr.raw_data.get("is_card_declare") and "search_text" not in (pr.hint or ""):
-                hdr += ' | 提示:可通过 md_act(search_text="卡名") 搜索并宣言'
+                hdr += tr("board.hint", hint=pr.hint)
+            if pr.raw_data.get("is_card_declare") and not pr.hint:
+                hdr += tr("board.declare_hint")
             if pr.kind == "SELECT_LIST":
-                hdr += f" | 选{pr.min_select}~{pr.max_select}张" + ("(可取消)" if pr.cancelable else "")
+                hdr += tr("board.select_range", min_select=pr.min_select, max_select=pr.max_select) + (tr("board.cancelable") if pr.cancelable else "")
             lines.append(hdr)
             for opt in pr.options:
                 lines.append(f"  {opt.index}:[{opt.action_type}] {opt.label}")
         elif not snap.duel_over:
             lines.append(
-                f"状态: 等待中 (act={snap.current_act_type_name}, inputting={snap.inputting}, avail={snap.input_available})"
+                tr(
+                    "board.waiting",
+                    current_act_type_name=snap.current_act_type_name,
+                    inputting=snap.inputting,
+                    input_available=snap.input_available,
+                )
             )
 
         return "\n".join(lines), new_notes

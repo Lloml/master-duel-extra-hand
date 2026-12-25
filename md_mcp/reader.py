@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import time
 from pathlib import Path
@@ -11,14 +12,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from .carddb import CardDB
 from .constants import (
     ACTIVATE_CONFIRM_MODES,
-    CMD_BIT_CN,
+    CMD_BIT_LABELS,
     CMD_BITS,
-    DLG_TYPE_CN,
+    DLG_TYPE_LABELS,
     DLG_TYPES,
     LIST_TYPES,
-    MD_PHASE_CN,
+    MD_PHASE_LABELS,
     MD_PHASES,
-    MENU_ACT_CN,
+    MENU_ACT_LABELS,
     MENU_ACT_TYPES,
     POS_DECK,
     POS_EMZ_LEFT,
@@ -38,6 +39,7 @@ from .constants import (
     decode_pos_mask,
     pos_short_label,
 )
+from .i18n import tr
 from .il2cpp import (
     DEFAULT_HELPER_EXE,
     MemoryTransport,
@@ -48,6 +50,12 @@ from .il2cpp import (
 )
 from .state import CardSnapshot, DuelSnapshot, PendingPrompt, PlayerBoard, PromptOption
 from .ui_tree import UISnapshot, go_from_component, go_is_active, read_ui_snapshot_from_ctx
+
+def _remaining_seconds(turn: Any, duel: Any) -> int:
+    """The client spends the turn allowance before the shared reserve."""
+    return int(sum(x for x in (turn, duel)
+                   if type(x) in (int, float) and math.isfinite(x) and x > 0))
+
 
 # Command bits that represent real player decisions (ignore passive Look/Surrender)
 ACTIONABLE_CMD_BITS = {
@@ -96,7 +104,7 @@ class MasterDuelReader:
         self._pid_checked = now
         if not target_pid:
             self.close()
-            return False, "未检测到运行中的 masterduel.exe 进程"
+            return False, tr("prompt.no_process")
 
         if (
             self._mem is not None
@@ -117,7 +125,7 @@ class MasterDuelReader:
             return True, ""
         except Exception as exc:
             self.close()
-            return False, f"连接 masterduel.exe (PID={target_pid}) 失败: {exc}"
+            return False, tr("prompt.connect_failed", target_pid=target_pid, exc=exc)
 
     def _get_engine_work(self, eng: Optional[OwnedRef]) -> Tuple[Optional[OwnedRef], str]:
         if not isinstance(eng, OwnedRef):
@@ -248,7 +256,7 @@ class MasterDuelReader:
         except Exception as exc:
             if "MemoryHost" in str(exc) or "Invalid read" in str(exc):
                 self.close()
-            return UISnapshot(connected=False, pid=self._pid, error=f"读取 UI 状态失败: {exc}")
+            return UISnapshot(connected=False, pid=self._pid, error=tr("prompt.ui_read_failed", exc=exc))
 
     def read_fast_timing(self, pid: Optional[int] = None) -> Dict[str, Any]:
         """Ultra-fast poll (~5-15ms) checking only timing/prompt/turn signals."""
@@ -470,7 +478,7 @@ class MasterDuelReader:
                         return DuelSnapshot(connected=False, error=err)
                 else:
                     time.sleep(0.04)
-        return DuelSnapshot(connected=False, pid=self._pid, error=f"读取状态失败: {last_err}")
+        return DuelSnapshot(connected=False, pid=self._pid, error=tr("prompt.state_read_failed", last_err=last_err))
 
     def _read_snapshot_once(self, ctx: OwnedContext) -> DuelSnapshot:
         snap = DuelSnapshot(connected=True, pid=self._pid)
@@ -558,10 +566,7 @@ class MasterDuelReader:
                 snap.timer_is_input = bool(timer.try_get("m_IsPlayerInput", False))
                 rt = timer.try_get_volatile("m_RemainInTurn")
                 rd = timer.try_get_volatile("m_RemainInDuel")
-                if isinstance(rt, (int, float)) and rt > 0:
-                    snap.time_left = int(rt)
-                elif isinstance(rd, (int, float)) and rd > 0:
-                    snap.time_left = int(rd)
+                snap.time_left = _remaining_seconds(rt, rd)
         lt = w.try_get("localLeftTime")
         tt = w.try_get("localTotalTime")
         if isinstance(lt, int) and lt > 0 and snap.time_left == 0:
@@ -1104,7 +1109,7 @@ class MasterDuelReader:
                     cnum = ch.try_get("chainnum", 0)
                     is_mine = bool(ch.try_get("team", False))
                     if isinstance(cid, int) and cid > 0:
-                        events.append(f"C{cnum}:{'我' if is_mine else '敌'}·{self.db.name_by_cid(cid)}")
+                        events.append(f"C{cnum}:{tr('board.side_me') if is_mine else tr('board.side_opponent')}·{self.db.name_by_cid(cid)}")
             elif label == "ShowCardName" and didx < len(cards_items):
                 cn = cards_items[didx]
                 if isinstance(cn, OwnedRef):
@@ -1113,13 +1118,13 @@ class MasterDuelReader:
                     is_cost = bool(cn.try_get("isCost", False))
                     if isinstance(cid, int) and cid > 0:
                         tag = "(Cost)" if is_cost else ""
-                        events.append(f"{'我' if is_mine else '敌'}:{self.db.name_by_cid(cid)}{tag}")
+                        events.append(f"{tr('board.side_me') if is_mine else tr('board.side_opponent')}:{self.db.name_by_cid(cid)}{tag}")
             elif label == "ShowPhase" and didx < len(phases_items):
                 ph = phases_items[didx]
                 if isinstance(ph, OwnedRef):
                     pid = ph.try_get("phase", -1)
-                    if isinstance(pid, int) and pid in MD_PHASE_CN:
-                        events.append(f"[{MD_PHASE_CN[pid]}]")
+                    if isinstance(pid, int) and pid in MD_PHASE_LABELS:
+                        events.append(f"[{MD_PHASE_LABELS[pid]}]")
         # Deduplicate consecutive identical card mentions
         dedup: List[str] = []
         for e in events:
@@ -1167,22 +1172,22 @@ class MasterDuelReader:
                 if isinstance(mobj, OwnedRef) and self._btn_visible_on_screen(mobj.try_get("nextButton")):
                     res_i = deo.try_get("resultType", 0)
                     fin_i = deo.try_get("finishType", 0)
-                    res_map = {1: "胜利 (VICTORY)", 2: "失败 (DEFEAT)", 3: "平局 (DRAW)"}
-                    res_lbl = res_map.get(res_i, f"结束(result={res_i})")
+                    res_map = {1: tr("prompt.win"), 2: tr("prompt.lose"), 3: tr("prompt.draw")}
+                    res_lbl = res_map.get(res_i, tr("prompt.ended", res_i=res_i))
                     mt = mobj.try_get("messageText")
                     reason = mt.try_any("m_text", "text", default="") if isinstance(mt, OwnedRef) else ""
                     reason = " ".join(str(reason).split()) if isinstance(reason, str) else ""
                     nbt = mobj.try_get("nextButtonText")
                     next_lbl = nbt.try_any("m_text", "text", default="") if isinstance(nbt, OwnedRef) else ""
-                    next_lbl = (" ".join(str(next_lbl).split()) if isinstance(next_lbl, str) else "") or "确认"
+                    next_lbl = (" ".join(str(next_lbl).split()) if isinstance(next_lbl, str) else "") or tr("prompt.confirm")
                     opts: List[PromptOption] = [
                         PromptOption(index=0, action_type="duel_end_next", label=next_lbl, meta={"duel_end": "next"})
                     ]
                     if bool(deo.try_get("isShowRetry", False)) and self._btn_visible_on_screen(mobj.try_get("retryButton")):
                         opts.append(
-                            PromptOption(index=1, action_type="duel_end_retry", label="重试", meta={"duel_end": "retry"})
+                            PromptOption(index=1, action_type="duel_end_retry", label=tr("prompt.retry"), meta={"duel_end": "retry"})
                         )
-                    summary = f"决斗结束: {res_lbl}" + (f" ({reason})" if reason else "")
+                    summary = tr("prompt.duel_ended", res_lbl=res_lbl) + (f" ({reason})" if reason else "")
                     return PendingPrompt(
                         signature=f"DUEL_END:{snap.turn}:{res_i}:{fin_i}:{len(opts)}",
                         kind="DUEL_END",
@@ -1260,7 +1265,7 @@ class MasterDuelReader:
                         PromptOption(
                             index=len(opts),
                             action_type="place",
-                            label=f"放置到 {lbl}",
+                            label=tr("prompt.place", zone=lbl),
                             cid=cid,
                             pos_id=pos_k,
                             meta={"target_cmd": tcmd_name, "is_mine": is_mine},
@@ -1282,7 +1287,7 @@ class MasterDuelReader:
                     PromptOption(
                         index=i,
                         action_type="place",
-                        label=f"放置到 {s['label']}",
+                        label=tr("prompt.place", zone=s["label"]),
                         cid=cid,
                         pos_id=int(s["pos_id"]),
                         meta={"pos_mask": mask, "target_cmd": tcmd_name, "is_mine": (player == my_team)},
@@ -1290,7 +1295,7 @@ class MasterDuelReader:
                     for i, s in enumerate(slots)
                 ]
 
-            cname = self.db.name_by_cid(cid) if cid > 0 else "卡片"
+            cname = self.db.name_by_cid(cid) if cid > 0 else tr("prompt.card")
             if not opts:
                 # Transient placement teardown frame (decideLocation not yet cleared while valid slots are empty)
                 pass
@@ -1302,7 +1307,7 @@ class MasterDuelReader:
                     kind="SELECT_PLACE",
                     act_type=act,
                     act_type_name=act_name,
-                    summary=f"为 {cname} ({CMD_BIT_CN.get(tcmd_name, tcmd_name)}) 选择放置格子",
+                    summary=tr("prompt.choose_zone", cname=cname, tcmd_name=CMD_BIT_LABELS.get(tcmd_name, tcmd_name)),
                     trigger_cid=cid,
                     cancelable=(not stand_place),
                     options=opts,
@@ -1336,8 +1341,10 @@ class MasterDuelReader:
                 t_obj = cb.try_get("text")
                 lbl = t_obj.try_any("m_text", "text", default="") if isinstance(t_obj, OwnedRef) else ""
                 cmd_i = cb.try_get("command", bi)
+                match_text = ""
                 if not isinstance(lbl, str) or not lbl.strip():
-                    lbl = f"表示形式#{bi + 1}"
+                    lbl = tr("prompt.position_option", number=bi + 1)
+                    match_text = f"#{bi + 1}"
                 else:
                     lbl = " ".join(lbl.split())
                 s_opts.append(
@@ -1347,10 +1354,11 @@ class MasterDuelReader:
                         label=lbl.strip(),
                         cid=cid,
                         meta={"stand_btn_idx": bi, "cmd_val": cmd_i},
+                        match_text=match_text,
                     )
                 )
             if s_opts:
-                cname = self.db.name_by_cid(cid) if cid > 0 else "怪兽"
+                cname = self.db.name_by_cid(cid) if cid > 0 else tr("prompt.monster")
                 my_mzone_cnt = len(snap.boards[0].mzone)
                 sig = (
                     f"STAND:{snap.turn}:{snap.phase}:bs{snap.battle_step}ds{snap.damage_step}:"
@@ -1361,7 +1369,7 @@ class MasterDuelReader:
                     kind="SELECT_STAND",
                     act_type=act,
                     act_type_name=act_name,
-                    summary=f"为 {cname} 选择表示形式",
+                    summary=tr("prompt.choose_position", cname=cname),
                     trigger_cid=cid,
                     cancelable=False,
                     options=s_opts,
@@ -1387,13 +1395,13 @@ class MasterDuelReader:
                 kind="DRAW_PHASE",
                 act_type=1,
                 act_type_name="DrawPhase",
-                summary="抽卡阶段 (点击抽卡)",
+                summary=tr("prompt.draw_phase"),
                 cancelable=False,
                 options=[
                     PromptOption(
                         index=0,
                         action_type="draw",
-                        label="抽卡",
+                        label=tr("prompt.draw_card"),
                         pos_id=POS_DECK,
                         meta={"draw_operation": True},
                     )
@@ -1452,13 +1460,13 @@ class MasterDuelReader:
                 if "Decide" in c.commands:
                     zlabel = pos_short_label(c.pos_id, is_mine=(c.controller == 0))
                     if c.controller == 0 and c.pos_id == POS_HAND:
-                        zlabel = f"手[{c.index}]"
-                    cname = self.db.name_by_cid(c.cid) if c.cid > 0 else ("里侧盖卡" if not c.face_up else "未知卡")
+                        zlabel = tr("prompt.hand_slot", index=c.index)
+                    cname = self.db.name_by_cid(c.cid) if c.cid > 0 else (tr("prompt.facedown_card") if not c.face_up else tr("prompt.unknown_card"))
                     pos_s = ""
                     if POS_MZONE_START <= c.pos_id <= POS_EMZ_RIGHT:
-                        pos_s = f"({'攻' if c.is_attack else '守'} {c.atk}/{c.defense})" if c.face_up else "(里守)"
+                        pos_s = f"({tr('board.position_attack') if c.is_attack else tr('board.position_defense')} {c.atk}/{c.defense})" if c.face_up else tr("prompt.facedown_def")
                     elif POS_SZONE_START <= c.pos_id <= POS_FIELD:
-                        pos_s = "(表)" if c.face_up else "(盖)"
+                        pos_s = tr("prompt.faceup") if c.face_up else tr("prompt.set")
                     opts.append(
                         PromptOption(
                             index=len(opts),
@@ -1508,31 +1516,38 @@ class MasterDuelReader:
 
                 target_cnt = len(opts)
                 if rd_show and rd_msg:
-                    summary = f"{rd_msg} (还需 {rd_rem}/{rd_max})" if rd_max > 0 else rd_msg
+                    summary = tr("prompt.material_need", rd_msg=rd_msg, rd_rem=rd_rem, rd_max=rd_max) if rd_max > 0 else rd_msg
                 elif snap.phase == 3 and all(not o.meta.get("is_mine", True) for o in opts):
-                    summary = "选择攻击目标"
+                    summary = tr("prompt.choose_attack_target")
                 else:
                     trig_name = self.db.name_by_cid(trig) if trig > 0 else ""
-                    summary = "选择目标" + (f" ({trig_name}的效果)" if trig_name else "")
+                    banner = w.try_get("infoDialog")
+                    shown = isinstance(banner, OwnedRef) and bool(banner.try_get("isShowing", False))
+                    banner_msg = (
+                        self._read_tmp_text(banner.try_any("textMessage", "messageText", "message", "text", default=None))
+                        if shown
+                        else ""
+                    )
+                    summary = (banner_msg or tr("prompt.choose_target")) + (tr("prompt.effect_of", trig_name=trig_name) if trig_name else "")
 
                 hint_parts: List[str] = []
                 if rd_show and (rd_rem > 0 or rd_max > 0):
                     if rd_max > 0:
-                        hint_parts.append(f"素材需求剩余值 {rd_rem}/{rd_max}（星级/ATK/Link值，非张数）")
+                        hint_parts.append(tr("prompt.material_left_of", rd_rem=rd_rem, rd_max=rd_max))
                     else:
-                        hint_parts.append(f"素材需求剩余值 {rd_rem}（星级/ATK/Link值，非张数）")
+                        hint_parts.append(tr("prompt.material_left", rd_rem=rd_rem))
                 if confirm_ready:
-                    hint_parts.append("已满足条件，可选「确认决定」完成或继续追加选择")
+                    hint_parts.append(tr("prompt.requirement_met"))
                     opts.append(
                         PromptOption(
                             index=len(opts),
                             action_type="confirm",
-                            label="确认决定 (已满足素材/目标条件)",
+                            label=tr("prompt.confirm_selection"),
                         )
                     )
 
                 if cancelable:
-                    opts.append(PromptOption(index=len(opts), action_type="cancel", label="取消"))
+                    opts.append(PromptOption(index=len(opts), action_type="cancel", label=tr("prompt.cancel")))
 
                 uids_sig = ",".join(str(o.uid) for o in opts if o.action_type == "target")
                 sig = (
@@ -1545,7 +1560,7 @@ class MasterDuelReader:
                     act_type=act,
                     act_type_name=act_name,
                     summary=summary,
-                    hint="；".join(hint_parts),
+                    hint=tr("common.hint_separator").join(hint_parts),
                     trigger_cid=trig,
                     min_select=1,
                     max_select=max(1, target_cnt) if (rd_rem > 0 or rd_show or confirm_ready) else 1,
@@ -1692,7 +1707,7 @@ class MasterDuelReader:
                 res_cid = cid_val if cid_val > 0 else c_ref.cid
                 z_lbl = pos_short_label(c_ref.pos_id, is_mine=(c_ref.controller == 0))
                 if _is_xyz_material_card(c_ref):
-                    return c_ref, res_cid, f"[{z_lbl}素] "
+                    return c_ref, res_cid, tr("prompt.zone_material", z_lbl=z_lbl)
                 return c_ref, res_cid, f"[{z_lbl}] "
 
             if cid_val > 0 and not is_card_declare:
@@ -1731,9 +1746,9 @@ class MasterDuelReader:
                 )
                 if ov_match is not None and (not matched_cards or title_hints_xyz):
                     z_lbl = pos_short_label(ov_match[1], is_mine=(ov_match[0] == 0))
-                    return None, cid_val, f"[{z_lbl}素] "
+                    return None, cid_val, tr("prompt.zone_material", z_lbl=z_lbl)
                 if matched_cards and frm_val < 0:
-                    return None, cid_val, "[位置不明] "
+                    return None, cid_val, tr("prompt.zone_unknown")
 
             if frm_val >= 0:
                 return None, cid_val, f"[from:{frm_val}] "
@@ -1781,7 +1796,7 @@ class MasterDuelReader:
                     uid = pending[cid].pop(0) if pending.get(cid) else 0
 
                 card_ref, cid, loc_s = _resolve_zone_hint(uid, cid, frm, gd)
-                cname = self.db.name_by_cid(cid) if cid > 0 else f"项#{di}"
+                cname = self.db.name_by_cid(cid) if cid > 0 else tr("prompt.item", number=di)
                 opts.append(
                     PromptOption(
                         index=len(opts),
@@ -1790,7 +1805,8 @@ class MasterDuelReader:
                         cid=cid,
                         uid=uid,
                         pos_id=card_ref.pos_id if card_ref else -1,
-                        meta={"ui_idx": di, "eng_idx": eng_i, "from": frm},
+                        meta={"ui_idx": di, "eng_idx": eng_i, "from": frm,
+                              "is_mine": card_ref.controller == 0 if card_ref else None},
                     )
                 )
 
@@ -1810,7 +1826,8 @@ class MasterDuelReader:
                         cid=cid,
                         uid=uid,
                         pos_id=card_ref.pos_id if card_ref else -1,
-                        meta={"from": frm},
+                        meta={"from": frm,
+                              "is_mine": card_ref.controller == 0 if card_ref else None},
                     )
                 )
 
@@ -1826,24 +1843,24 @@ class MasterDuelReader:
                     uid = item.try_any("uniqueId", "uid", default=0)
                     cid = cid if isinstance(cid, int) else 0
                     uid = uid if isinstance(uid, int) else 0
-                    cname = self.db.name_by_cid(cid) if cid > 0 else f"项#{i}"
+                    cname = self.db.name_by_cid(cid) if cid > 0 else tr("prompt.item", number=i)
                     opts.append(PromptOption(index=i, action_type="select", label=cname, cid=cid, uid=uid))
 
         hint_parts: List[str] = []
         if is_card_declare:
             hint_parts.append(
-                '宣言卡名弹窗：可调用 md_act(search_text="卡名") 搜索并选择卡片（客户端为英文时可直接搜英文名或使用系统映射）'
+                tr("prompt.declare_hint")
             )
         if req_param_txt and cur_param_txt:
-            hint_parts.append(f"计数:{cur_param_txt}/{req_param_txt}")
+            hint_parts.append(tr("prompt.count", cur_param_txt=cur_param_txt, req_param_txt=req_param_txt))
         elif req_param_txt:
-            hint_parts.append(f"需要:{req_param_txt}")
+            hint_parts.append(tr("prompt.need", req_param_txt=req_param_txt))
         elif cur_param_txt:
-            hint_parts.append(f"当前:{cur_param_txt}")
+            hint_parts.append(tr("prompt.current", cur_param_txt=cur_param_txt))
         if sel_min == 0:
-            hint_parts.append("最少可选0张，可传 indices=[] 直接确认")
+            hint_parts.append(tr("prompt.select_none"))
 
-        summary = title or f"列表选卡 ({lt_name})"
+        summary = title or tr("prompt.choose_from_list", lt_name=lt_name)
         raw_sig = (
             f"LIST:{snap.turn}:{snap.phase}:bs{snap.battle_step}ds{snap.damage_step}:"
             f"{act}:{title}:{lt_name}:{sel_min}:{sel_max}:{int(is_card_declare)}:{len(opts)}:"
@@ -1869,7 +1886,7 @@ class MasterDuelReader:
             act_type=act,
             act_type_name=act_name,
             summary=summary,
-            hint="；".join(hint_parts),
+            hint=tr("common.hint_separator").join(hint_parts),
             list_type=lt_name,
             min_select=sel_min,
             max_select=sel_max,
@@ -1973,14 +1990,14 @@ class MasterDuelReader:
 
         if showing_dlg_name == "confirmDialog":
             dialog_kind = "confirm"
-            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or "是 / 确认"))
-            opts.append(PromptOption(index=1, action_type="dialog", label=ui_left or "否 / 取消"))
+            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or tr("prompt.yes")))
+            opts.append(PromptOption(index=1, action_type="dialog", label=ui_left or tr("prompt.no")))
         elif showing_dlg_name == "okDialog":
             dialog_kind = "ok"
-            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or "确认"))
+            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or tr("prompt.confirm")))
         elif showing_dlg_name == "infoDialog":
             dialog_kind = "info"
-            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or "确认", meta={"dlg": "info"}))
+            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or tr("prompt.confirm"), meta={"dlg": "info"}))
         elif showing_dlg_name == "selectDialog" and ui_select_items:
             dialog_kind = "select"
             for raw_i, lbl, en_b in ui_select_items:
@@ -2003,7 +2020,7 @@ class MasterDuelReader:
                 if isinstance(clist_ref, OwnedRef) and "List" in clist_ref.class_name()
                 else (clist_ref.as_array(16) if isinstance(clist_ref, OwnedRef) else [])
             )
-            default_coin_labels = ("正面 (表)", "反面 (里)")
+            default_coin_labels = (tr("prompt.heads"), tr("prompt.tails"))
             for raw_i, cit in enumerate(citems):
                 if isinstance(cit, OwnedRef):
                     en = cit.try_any("isEnable", "enable", default=True)
@@ -2016,13 +2033,16 @@ class MasterDuelReader:
                 else:
                     lbl = ""
                 if not lbl:
-                    lbl = default_coin_labels[raw_i] if raw_i < len(default_coin_labels) else f"硬币选项#{raw_i + 1}"
+                    lbl = default_coin_labels[raw_i] if raw_i < len(default_coin_labels) else tr(
+                        "prompt.coin_option",
+                        number=raw_i + 1,
+                    )
                 opts.append(
                     PromptOption(index=len(opts), action_type="dialog", label=lbl, meta={"raw_idx": raw_i, "dlg": "coin"})
                 )
             if not opts:
-                opts.append(PromptOption(index=0, action_type="dialog", label="正面 (表)", meta={"raw_idx": 0, "dlg": "coin"}))
-                opts.append(PromptOption(index=1, action_type="dialog", label="反面 (里)", meta={"raw_idx": 1, "dlg": "coin"}))
+                opts.append(PromptOption(index=0, action_type="dialog", label=tr("prompt.heads"), meta={"raw_idx": 0, "dlg": "coin"}))
+                opts.append(PromptOption(index=1, action_type="dialog", label=tr("prompt.tails"), meta={"raw_idx": 1, "dlg": "coin"}))
         elif showing_dlg_name == "diceDialog" or dt_name == "SelDice":
             dialog_kind = "dice"
             ddlg = showing_dlg_obj if showing_dlg_name == "diceDialog" else w.try_get("diceDialog")
@@ -2047,20 +2067,20 @@ class MasterDuelReader:
                     txt = dit.try_any("text", "label", "message", "title", "m_text", default="")
                     lbl = self._read_tmp_text(txt)
                     if not lbl and isinstance(num_v, int) and num_v > 0:
-                        lbl = f"点数 {num_v}"
+                        lbl = tr("prompt.dice", num_v=num_v)
                 elif isinstance(dit, int) and dit > 0:
-                    lbl = f"点数 {dit}"
+                    lbl = tr("prompt.dice", num_v=dit)
                 elif isinstance(dit, str):
                     lbl = self._read_tmp_text(dit)
                 if not lbl:
-                    lbl = f"点数 {raw_i + 1}"
+                    lbl = tr("prompt.dice_option", number=raw_i + 1)
                 opts.append(
                     PromptOption(index=len(opts), action_type="dialog", label=lbl, meta={"raw_idx": raw_i, "dlg": "dice"})
                 )
             if not opts:
                 for di in range(6):
                     opts.append(
-                        PromptOption(index=di, action_type="dialog", label=f"点数 {di + 1}", meta={"raw_idx": di, "dlg": "dice"})
+                        PromptOption(index=di, action_type="dialog", label=tr("prompt.dice_option", number=di + 1), meta={"raw_idx": di, "dlg": "dice"})
                     )
         elif showing_dlg_name == "pullDownDialog" or dt_name in ("SelType", "SelAttr", "SelNum"):
             dialog_kind = "pulldown"
@@ -2094,39 +2114,50 @@ class MasterDuelReader:
                         lbl = str(txt)
                     else:
                         lbl = self._read_tmp_text(txt)
-                lbl = lbl or f"选项#{raw_i + 1}"
                 opts.append(
-                    PromptOption(index=len(opts), action_type="dialog", label=lbl, meta={"raw_idx": raw_i, "dlg": "pulldown"})
+                    PromptOption(
+                        index=len(opts),
+                        action_type="dialog",
+                        label=lbl or tr("prompt.option", number=raw_i + 1),
+                        meta={"raw_idx": raw_i, "dlg": "pulldown"},
+                        match_text=lbl or f"#{raw_i + 1}",
+                    )
                 )
             if not opts and sel_strs:
                 for raw_i, s in enumerate(sel_strs):
                     en = sel_ens[raw_i] if raw_i < len(sel_ens) else True
                     if en is False:
                         continue
-                    lbl = self._read_tmp_text(s) or f"选项#{raw_i + 1}"
+                    lbl = self._read_tmp_text(s)
                     opts.append(
-                        PromptOption(index=len(opts), action_type="dialog", label=lbl, meta={"raw_idx": raw_i, "dlg": "pulldown"})
+                        PromptOption(
+                            index=len(opts),
+                            action_type="dialog",
+                            label=lbl or tr("prompt.option", number=raw_i + 1),
+                            meta={"raw_idx": raw_i, "dlg": "pulldown"},
+                            match_text=lbl or f"#{raw_i + 1}",
+                        )
                     )
         elif dt_name in ("YesNo", "Confirm", "Ok", "Info"):
             dialog_kind = "info" if dt_name == "Info" else ("ok" if dt_name == "Ok" else "confirm")
-            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or ("确认" if dt_name in ("Ok", "Info") else "是 / 确认")))
+            opts.append(PromptOption(index=0, action_type="dialog", label=ui_right or (tr("prompt.confirm") if dt_name in ("Ok", "Info") else tr("prompt.yes"))))
             if dt_name not in ("Ok", "Info"):
-                opts.append(PromptOption(index=1, action_type="dialog", label=ui_left or "否 / 取消"))
+                opts.append(PromptOption(index=1, action_type="dialog", label=ui_left or tr("prompt.no")))
         elif dt_name == "SelStand":
             dialog_kind = "selstand"
             # Decode posMaskSummon bitmask (YGO standard: 0x1=表攻, 0x4=表守, 0x8=里守; compact fallback: 0x2=表守)
             stand_choices: List[Tuple[str, int]] = []
             if pos_mask_summon > 0:
                 if pos_mask_summon & 0x1:
-                    stand_choices.append(("表侧攻击表示", 0x1))
+                    stand_choices.append((tr("prompt.faceup_attack"), 0x1))
                 if pos_mask_summon & 0x4:
-                    stand_choices.append(("表侧守备表示", 0x4))
+                    stand_choices.append((tr("prompt.faceup_defense"), 0x4))
                 elif (pos_mask_summon & 0x2) and not (pos_mask_summon & 0xC):
-                    stand_choices.append(("表侧守备表示", 0x2))
+                    stand_choices.append((tr("prompt.faceup_defense"), 0x2))
                 if pos_mask_summon & 0x8:
-                    stand_choices.append(("里侧守备表示", 0x8))
+                    stand_choices.append((tr("prompt.facedown_defense"), 0x8))
             if not stand_choices:
-                stand_choices = [("表侧攻击表示", 0x1), ("表侧守备表示", 0x4)]
+                stand_choices = [(tr("prompt.faceup_attack"), 0x1), (tr("prompt.faceup_defense"), 0x4)]
             for idx_s, (slbl, smask) in enumerate(stand_choices):
                 opts.append(
                     PromptOption(
@@ -2151,13 +2182,13 @@ class MasterDuelReader:
                 en = sel_ens[i] if i < len(sel_ens) else True
                 if en is False:
                     continue
-                lbl = s if isinstance(s, str) and s.strip() else f"选项#{i + 1}"
+                lbl = s if isinstance(s, str) and s.strip() else tr("prompt.option", number=i + 1)
                 opts.append(PromptOption(index=len(opts), action_type="dialog", label=lbl, meta={"raw_idx": i}))
 
         if dt_name == "Sort":
             if not dialog_kind:
                 dialog_kind = "sort"
-            dlg_hints.append("卡片排序弹窗：可依次选择排序顺序")
+            dlg_hints.append(tr("prompt.sort_hint"))
 
         # Also include activatable cards if this dialog happens during CheckTiming/CheckChain
         if act in (4, 5, 6):
@@ -2165,13 +2196,13 @@ class MasterDuelReader:
                 act_cmds = [cmd for cmd in c.commands if cmd in ACTIONABLE_CMD_BITS]
                 if act_cmds:
                     zlabel = pos_short_label(c.pos_id, is_mine=(c.controller == 0))
-                    cname = self.db.name_by_cid(c.cid) if c.cid > 0 else "卡片"
+                    cname = self.db.name_by_cid(c.cid) if c.cid > 0 else tr("prompt.card")
                     for cmd in act_cmds:
                         opts.append(
                             PromptOption(
                                 index=len(opts),
                                 action_type=cmd.lower(),
-                                label=f"{CMD_BIT_CN.get(cmd, cmd)} {zlabel}:{cname}",
+                                label=f"{CMD_BIT_LABELS.get(cmd, cmd)} {zlabel}:{cname}",
                                 cid=c.cid,
                                 uid=c.uid,
                                 pos_id=c.pos_id,
@@ -2185,9 +2216,9 @@ class MasterDuelReader:
             if act == 5
             else ("CHECK_TIMING" if act == 4 else ("SUMMON_CHANCE" if act == 6 else "DIALOG"))
         )
-        summary = ui_msg or f"{DLG_TYPE_CN.get(dt_name, dt_name)}"
+        summary = ui_msg or f"{DLG_TYPE_LABELS.get(dt_name, dt_name)}"
         if act in (4, 5, 6):
-            summary = f"[{MENU_ACT_CN.get(act_name, act_name)}] {summary}"
+            summary = f"[{MENU_ACT_LABELS.get(act_name, act_name)}] {summary}"
 
         sig = (
             f"DLG:{snap.turn}:{snap.phase}:bs{snap.battle_step}ds{snap.damage_step}:"
@@ -2199,7 +2230,7 @@ class MasterDuelReader:
             act_type=act,
             act_type_name=act_name,
             summary=summary,
-            hint="；".join(dlg_hints),
+            hint=tr("common.hint_separator").join(dlg_hints),
             dialog_type=dt_name,
             min_select=dlg_min_select,
             max_select=dlg_max_select,
@@ -2249,8 +2280,8 @@ class MasterDuelReader:
                 continue
             zlabel = pos_short_label(c.pos_id, is_mine=(c.controller == 0))
             if c.pos_id == POS_HAND:
-                zlabel = f"手[{c.index}]"
-            cname = self.db.name_by_cid(c.cid) if c.cid > 0 else "盖卡"
+                zlabel = tr("prompt.hand_slot", index=c.index)
+            cname = self.db.name_by_cid(c.cid) if c.cid > 0 else tr("prompt.set_card")
             for cmd in act_cmds:
                 if cmd == "Draw" and c.pos_id == POS_DECK:
                     if seen_deck_draw:
@@ -2260,13 +2291,13 @@ class MasterDuelReader:
                         PromptOption(
                             index=len(opts),
                             action_type="draw",
-                            label="抽卡",
+                            label=tr("prompt.draw_card"),
                             pos_id=POS_DECK,
                             meta={"cmd_bit": cmd, "is_mine": True},
                         )
                     )
                     continue
-                cn = CMD_BIT_CN.get(cmd, cmd)
+                cn = CMD_BIT_LABELS.get(cmd, cmd)
                 opts.append(
                     PromptOption(
                         index=len(opts),
@@ -2296,7 +2327,7 @@ class MasterDuelReader:
                     PromptOption(
                         index=len(opts),
                         action_type=cmd.lower(),
-                        label=f"{CMD_BIT_CN.get(cmd, cmd)} ({zlabel}内可操作卡)",
+                        label=tr("prompt.command_zone", cmd=CMD_BIT_LABELS.get(cmd, cmd), zlabel=zlabel),
                         pos_id=pos_id,
                         meta={"cmd_bit": cmd, "zone_level": True},
                     )
@@ -2311,7 +2342,7 @@ class MasterDuelReader:
                     PromptOption(
                         index=len(opts),
                         action_type="phase",
-                        label=f"切换至 {MD_PHASE_CN.get(p_id, str(p_id))}",
+                        label=tr("prompt.change_phase", p_id=MD_PHASE_LABELS.get(p_id, str(p_id))),
                         meta={"target_phase": p_id},
                     )
                 )
@@ -2322,7 +2353,7 @@ class MasterDuelReader:
                 PromptOption(
                     index=len(opts),
                     action_type="pass",
-                    label="取消 / 不发动",
+                    label=tr("prompt.pass"),
                 )
             )
 
@@ -2338,7 +2369,7 @@ class MasterDuelReader:
             6: "SUMMON_CHANCE",
         }
         kind = kind_map.get(act, "IDLE")
-        summary = MENU_ACT_CN.get(act_name, act_name)
+        summary = MENU_ACT_LABELS.get(act_name, act_name)
         if act in (4, 5, 6):
             summary = f"⚡ {summary}!"
 

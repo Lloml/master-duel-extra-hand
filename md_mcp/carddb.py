@@ -1,4 +1,4 @@
-"""Master Duel CID -> YGOPro cards.cdb Chinese card database."""
+"""Master Duel CID -> YGOPro cards.cdb card database, one file per language."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .constants import (
     ATTRIBUTE_NAMES,
@@ -31,8 +31,16 @@ from .constants import (
     TYPE_XYZ,
     TYPES_EXTRA_DECK,
 )
+from .i18n import LANG, SOURCE_LANG, available_languages, tr
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+def card_file_name(name: str, lang: str) -> str:
+    """cards.cdb -> cards.en.cdb; the source language keeps the plain name."""
+    stem, suffix = name.split(".")
+    return name if lang == SOURCE_LANG else f"{stem}.{lang}.{suffix}"
+
 
 # YGOPro Link Marker bitmask stored in CardInfo.defense for Link Monsters
 _LINK_MARKER_BITS: tuple[tuple[int, str], ...] = (
@@ -98,23 +106,23 @@ class CardInfo:
         if self.type & TYPE_MONSTER:
             parts = []
             if self.type & TYPE_FUSION:
-                parts.append("融合")
+                parts.append(tr("card.fusion"))
             if self.type & TYPE_SYNCHRO:
-                parts.append("同调")
+                parts.append(tr("card.synchro"))
             if self.type & TYPE_XYZ:
-                parts.append("超量")
+                parts.append(tr("card.xyz"))
             if self.type & TYPE_LINK:
-                parts.append("连接")
+                parts.append(tr("card.link"))
             if self.type & TYPE_RITUAL:
-                parts.append("仪式")
+                parts.append(tr("card.ritual"))
             if self.type & TYPE_PENDULUM:
-                parts.append("灵摆")
+                parts.append(tr("card.pendulum"))
             if self.type & TYPE_TUNER:
-                parts.append("调整")
+                parts.append(tr("card.tuner"))
             if self.type & TYPE_NORMAL:
-                parts.append("通常")
+                parts.append(tr("card.normal"))
             elif self.type & TYPE_EFFECT:
-                parts.append("效果")
+                parts.append(tr("card.effect"))
             attr = ATTRIBUTE_NAMES.get(self.attribute, "")
             race = RACE_NAMES.get(self.race, "")
             if self.type & TYPE_LINK:
@@ -129,28 +137,28 @@ class CardInfo:
                 lv_label = f"{lv_label} {p_s}"
             atk_s = "?" if self.atk < 0 else str(self.atk)
             def_s = "-" if (self.type & TYPE_LINK) else ("?" if self.defense < 0 else str(self.defense))
-            return f"{'/'.join(parts) or '怪兽'} {attr}/{race} {lv_label} ATK:{atk_s} DEF:{def_s}"
+            return f"{'/'.join(parts) or tr('card.monster')} {attr}/{race} {lv_label} ATK:{atk_s} DEF:{def_s}"
         if self.type & TYPE_SPELL:
-            sub = "通常"
+            sub = "normal"
             if self.type & TYPE_QUICKPLAY:
-                sub = "速攻"
+                sub = "quick"
             elif self.type & TYPE_CONTINUOUS:
-                sub = "永续"
+                sub = "continuous"
             elif self.type & TYPE_EQUIP:
-                sub = "装备"
+                sub = "equip"
             elif self.type & TYPE_FIELD:
-                sub = "场地"
+                sub = "field"
             elif self.type & TYPE_RITUAL:
-                sub = "仪式"
-            return f"{sub}魔法"
+                sub = "ritual"
+            return tr(f"card.spell_{sub}")
         if self.type & TYPE_TRAP:
-            sub = "通常"
+            sub = "normal"
             if self.type & TYPE_CONTINUOUS:
-                sub = "永续"
+                sub = "continuous"
             elif self.type & TYPE_COUNTER:
-                sub = "反击"
-            return f"{sub}陷阱"
-        return "卡片"
+                sub = "counter"
+            return tr(f"card.trap_{sub}")
+        return tr("card.card")
 
     def full_detail(self) -> str:
         ids = f"cid={self.cid}" if self.cid else ""
@@ -161,7 +169,7 @@ class CardInfo:
 
 
 class CardDB:
-    """SQLite-backed Chinese card database with Master Duel cid <-> password index."""
+    """SQLite-backed card database with Master Duel cid <-> password index."""
 
     def __init__(
         self,
@@ -169,28 +177,30 @@ class CardDB:
         cid_map_path: Optional[str | os.PathLike] = None,
         strings_path: Optional[str | os.PathLike] = None,
     ) -> None:
-        self.cdb_path = Path(cdb_path) if cdb_path else DEFAULT_DATA_DIR / "cards.cdb"
+        self.cdb_path = Path(cdb_path) if cdb_path else DEFAULT_DATA_DIR / card_file_name("cards.cdb", LANG)
         self.cid_map_path = Path(cid_map_path) if cid_map_path else DEFAULT_DATA_DIR / "cid_map.json"
-        self.strings_path = Path(strings_path) if strings_path else DEFAULT_DATA_DIR / "strings.conf"
+        self.strings_path = Path(strings_path) if strings_path else DEFAULT_DATA_DIR / card_file_name("strings.conf", LANG)
 
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conns: Dict[str, sqlite3.Connection] = {}  # chosen language first
         self._code_cache: Dict[int, Optional[CardInfo]] = {}
         self._cid_cache: Dict[int, Optional[CardInfo]] = {}
         self._cid_map: Dict[int, Dict[str, Any]] = {}
         self._pwd_to_cid: Dict[int, int] = {}
         self.sys_strings: Dict[int, str] = {}
 
-        if self.cdb_path.exists():
-            self._conn = sqlite3.connect(str(self.cdb_path), check_same_thread=False)
+        for lang in dict.fromkeys((LANG, *available_languages())):
+            path = self.cdb_path if lang == LANG else self.cdb_path.with_name(card_file_name("cards.cdb", lang))
+            if path.exists():
+                self._conns[lang] = sqlite3.connect(str(path), check_same_thread=False)
         if self.cid_map_path.exists():
             self._load_cid_map()
         if self.strings_path.exists():
             self._load_strings()
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        for conn in self._conns.values():
+            conn.close()
+        self._conns.clear()
 
     def _load_cid_map(self) -> None:
         raw = json.loads(self.cid_map_path.read_text(encoding="utf-8"))
@@ -228,20 +238,10 @@ class CardDB:
             return None
         if code in self._code_cache:
             return self._code_cache[code]
-        if self._conn is None:
-            return None
-        row = self._conn.execute(
-            """
-            SELECT t.id, t.name, t.desc,
-                   d.ot, d.alias, d.type, d.atk, d.def, d.level, d.race, d.attribute,
-                   t.str1, t.str2, t.str3, t.str4, t.str5, t.str6, t.str7, t.str8,
-                   t.str9, t.str10, t.str11, t.str12, t.str13, t.str14, t.str15, t.str16
-            FROM texts t
-            LEFT JOIN datas d ON t.id = d.id
-            WHERE t.id = ?
-            """,
-            (code,),
-        ).fetchone()
+        row = None
+        for lang in dict.fromkeys((LANG, SOURCE_LANG)):
+            if row is None and lang in self._conns:
+                row = self._select_card(self._conns[lang], code)
         if not row:
             self._code_cache[code] = None
             return None
@@ -262,6 +262,20 @@ class CardDB:
         )
         self._code_cache[code] = info
         return info
+
+    def _select_card(self, conn: sqlite3.Connection, code: int) -> Any:
+        return conn.execute(
+            """
+            SELECT t.id, t.name, t.desc,
+                   d.ot, d.alias, d.type, d.atk, d.def, d.level, d.race, d.attribute,
+                   t.str1, t.str2, t.str3, t.str4, t.str5, t.str6, t.str7, t.str8,
+                   t.str9, t.str10, t.str11, t.str12, t.str13, t.str14, t.str15, t.str16
+            FROM texts t
+            LEFT JOIN datas d ON t.id = d.id
+            WHERE t.id = ?
+            """,
+            (code,),
+        ).fetchone()
 
     def get_by_cid(self, cid: int) -> Optional[CardInfo]:
         if cid <= 0:
@@ -298,11 +312,11 @@ class CardDB:
             info = CardInfo(
                 code=pwd,
                 cid=cid,
-                name=(entry.get("n") or f"MD#{cid}").replace("\xa0", " "),
+                name=(entry.get(LANG) or entry.get("n") or f"MD#{cid}").replace("\xa0", " "),
                 desc=entry.get("desc") or "",
                 type=ctype,
-                atk=int(entry.get("atk") or 0),
-                defense=int(entry.get("def") or 0),
+                atk=(-2 if entry.get("atk") == "?" else int(entry.get("atk") or 0)),
+                defense=(-2 if entry.get("def") == "?" else int(entry.get("def") or 0)),
                 level=int(entry.get("lv") or 0),
             )
             self._cid_cache[cid] = info
@@ -312,11 +326,11 @@ class CardDB:
 
     def name_by_cid(self, cid: int) -> str:
         if cid <= 0:
-            return "里侧/未知卡"
+            return tr("card.unknown")
         info = self.get_by_cid(cid)
         if info:
             return info.name
-        return f"卡#{cid}"
+        return tr("card.number", cid=cid)
 
     def en_name_by_cid(self, cid: int) -> str:
         """Return English card name from self._cid_map if available, otherwise '' (never None)."""
@@ -337,6 +351,21 @@ class CardDB:
                 return cleaned
         return ""
 
+    def find_names(self, text: str, limit: int, exact: bool = False) -> List[Tuple[int, str]]:
+        """(password, name) rows from the first language, chosen one first, that has a matching card name."""
+        condition, value = ("name = ?", text) if exact else ("name LIKE ?", f"%{text}%")
+        for conn in self._conns.values():
+            rows = conn.execute(f"SELECT id, name FROM texts WHERE {condition} LIMIT ?", (value, limit)).fetchall()
+            if rows:
+                return rows
+        return []
+
+    def name_in(self, lang: str, cid: int) -> str:
+        """Card name in a given language, or '' if that language's data has not been downloaded."""
+        conn, code = self._conns.get(lang), self.cid_to_password(cid)
+        row = conn.execute("SELECT name FROM texts WHERE id = ?", (code,)).fetchone() if conn and code else None
+        return row[0] if row else ""
+
     def search(self, keyword: str, limit: int = 10) -> List[CardInfo]:
         kw = keyword.strip()
         if not kw:
@@ -353,13 +382,10 @@ class CardDB:
 
         out: List[CardInfo] = []
         seen_codes = set()
-        if self._conn is not None:
-            rows = self._conn.execute(
-                "SELECT id FROM texts WHERE name LIKE ? LIMIT ?",
-                (f"%{kw}%", limit),
-            ).fetchall()
-            if len(rows) < limit:
-                more = self._conn.execute(
+        if self._conns:
+            rows = [(code,) for code, _name in self.find_names(kw, limit)]
+            if len(rows) < limit and LANG in self._conns:
+                more = self._conns[LANG].execute(
                     "SELECT id FROM texts WHERE desc LIKE ? LIMIT ?",
                     (f"%{kw}%", limit - len(rows)),
                 ).fetchall()
@@ -374,7 +400,7 @@ class CardDB:
         if not out:
             kw_low = kw.lower()
             for cid, entry in self._cid_map.items():
-                if kw_low in (entry.get("n") or "").lower():
+                if kw_low in (entry.get("n") or "").lower() or kw_low in (entry.get("en") or "").lower():
                     info = self.get_by_cid(cid)
                     if info:
                         out.append(info)

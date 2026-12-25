@@ -27,10 +27,11 @@ from .actuator import IS_WINDOWS, MasterDuelActuator, _vp_center
 from .carddb import CardDB, CardInfo
 from .compact_view import short_card_type
 from .constants import TYPE_MONSTER, TYPE_SPELL, TYPE_TRAP
+from .i18n import LANG, tr
 from .il2cpp import OwnedContext, OwnedRef
 from .reader import MasterDuelReader
 from .screen import send_custom_input
-from .ui_tree import go_from_component, go_is_active, go_name
+from .ui_tree import button_has, go_from_component, go_is_active, go_name
 
 # ----------------------------------------------------------------------
 # Constants & Rarity / Regulation Helpers
@@ -63,10 +64,10 @@ FINISH_ID_TO_NAME: Dict[int, str] = {
     3: "royal",
 }
 
-FINISH_ID_TO_CN: Dict[int, str] = {
-    1: "基础",
-    2: "镜碎",
-    3: "钻碎",
+FINISH_LABELS: Dict[int, str] = {
+    1: tr("deck.finish_basic"),
+    2: tr("deck.finish_glossy"),
+    3: tr("deck.finish_royal"),
 }
 
 _CRAFT_SHOP_FORBIDDEN_KEYS: Tuple[str, ...] = (
@@ -74,11 +75,8 @@ _CRAFT_SHOP_FORBIDDEN_KEYS: Tuple[str, ...] = (
     "store",
     "go to",
     "goto",
-    "open pack",
     "draw",
     "buy",
-    "purchase",
-    "boost",
     "前往",
     "商店",
     "抽包",
@@ -89,12 +87,16 @@ _CRAFT_SHOP_FORBIDDEN_KEYS: Tuple[str, ...] = (
     "パック",
 )
 
+# Also meant to catch "Open Packs", "Purchased", "Boosters"
+_CRAFT_SHOP_FORBIDDEN_PARTS: Tuple[str, ...] = ("open pack", "purchase", "boost")
+
 _CRAFT_SAFE_DISMISS_KEYS: Tuple[str, ...] = (
     "close",
     "later",
     "cancel",
     "back",
     "no",
+    "not now",
     "skip",
     "dismiss",
     "backshortcut",
@@ -140,13 +142,13 @@ _CRAFT_NON_CONFIRM_BTN_KEYS: Tuple[str, ...] = (
 
 DEFAULT_REGULATION_ID: int = 1065
 
-_REGULATION_KEY_CN: Dict[str, str] = {
-    "IDS_CARDMENU_REGULATION_NORMAL": "标准卡表",
-    "IDS_CARDMENU_REGULATION_UNLIMITED": "无限制",
-    "IDS_REGULATION_FUSION": "融合杯",
-    "IDS_REGULATION_SYNCHRO": "同调杯",
-    "IDS_REGULATION_XYZ": "超量杯",
-    "IDS_REGULATION_LINK": "连接杯",
+_REGULATION_LABELS: Dict[str, str] = {
+    "IDS_CARDMENU_REGULATION_NORMAL": tr("deck.reg_standard"),
+    "IDS_CARDMENU_REGULATION_UNLIMITED": tr("deck.reg_unlimited"),
+    "IDS_REGULATION_FUSION": tr("deck.reg_fusion"),
+    "IDS_REGULATION_SYNCHRO": tr("deck.reg_synchro"),
+    "IDS_REGULATION_XYZ": tr("deck.reg_xyz"),
+    "IDS_REGULATION_LINK": tr("deck.reg_link"),
 }
 
 _PTR_MIN = 0x10000
@@ -166,21 +168,21 @@ def _rarity_label(rarity_id: int) -> str:
 
 def _banlist_tag(limit: int) -> str:
     if limit <= 0:
-        return "[禁]"
+        return tr("deck.limit_forbidden")
     if limit == 1:
-        return "[限1]"
+        return tr("deck.limit_one")
     if limit == 2:
-        return "[准限2]"
+        return tr("deck.limit_two")
     return ""
 
 
 def _reg_display_name(reg_id: int, rule_key: str = "") -> str:
-    if rule_key in _REGULATION_KEY_CN:
-        return f"{_REGULATION_KEY_CN[rule_key]} ({reg_id})"
+    if rule_key in _REGULATION_LABELS:
+        return f"{_REGULATION_LABELS[rule_key]} ({reg_id})"
     if rule_key:
         short = rule_key.replace("IDS_CARDMENU_REGULATION_", "").replace("IDS_REGULATION_", "")
         return f"{short} ({reg_id})"
-    return f"卡表#{reg_id}"
+    return tr("deck.reg_number", reg_id=reg_id)
 
 
 def _card_category(info: Optional[CardInfo], section: str = "main") -> str:
@@ -202,7 +204,7 @@ def _card_category(info: Optional[CardInfo], section: str = "main") -> str:
 def _fmt_card_display(cn_name: str, game_name: str, game_lang: str) -> str:
     if not game_name:
         return cn_name
-    if game_lang.lower().startswith("zh") or game_name == cn_name:
+    if game_lang.lower().startswith(LANG) or game_name == cn_name:
         return cn_name
     return f"{cn_name} [{game_name}]"
 
@@ -987,7 +989,7 @@ class DeckManager:
     def _connect_ctx(self, pid: Optional[int] = None) -> Tuple[Optional[OwnedContext], str]:
         ok, err = self.reader.ensure_connected(pid)
         if not ok or self.reader._ctx is None:
-            return None, err or "未连接到 masterduel.exe"
+            return None, err or tr("act.not_connected")
         if self._cache_pid != self.reader._pid:
             self._invalidate_caches()
             self._cache_pid = self.reader._pid
@@ -1290,7 +1292,7 @@ class DeckManager:
         entries: List[DeckCardEntry] = []
         for cid, cnt in counts.items():
             info = self.db.get_by_cid(cid)
-            cn_name = info.name if info else (game_names.get(cid) or f"卡#{cid}")
+            cn_name = info.name if info else (game_names.get(cid) or tr("card.number", cid=cid))
             gname = game_names.get(cid, "")
             h = owned_details.get(cid)
             owned = int(h.get("tn", 0)) if h else 0
@@ -1356,7 +1358,7 @@ class DeckManager:
 
         def _make_tuple(cid: int) -> Tuple[int, str, str]:
             info = self.db.get_by_cid(cid)
-            cn = info.name if info else (game_names.get(cid) or f"卡#{cid}")
+            cn = info.name if info else (game_names.get(cid) or tr("card.number", cid=cid))
             gn = game_names.get(cid, "")
             return (cid, cn, gn)
 
@@ -1413,13 +1415,10 @@ class DeckManager:
                 return _make_tuple(best)
 
         # 3. Exact match in CardDB SQLite Chinese names
-        if self.db._conn is not None:
-            rows = self.db._conn.execute(
-                "SELECT id FROM texts WHERE name = ? LIMIT 10",
-                (q,),
-            ).fetchall()
+        rows = self.db.find_names(q, limit=10, exact=True)
+        if rows:
             cids: List[int] = []
-            for (code,) in rows:
+            for code, _name in rows:
                 mapped = self._pwd_to_cids.get(code)
                 if mapped:
                     cids.extend(mapped)
@@ -1445,11 +1444,8 @@ class DeckManager:
         # 5. Substring match in CardDB SQLite names (prefix first, then shortest name)
         # Tuple: (tier, not_in_rare, is_alt_art_low_cid, name_len, cid)
         scored: List[Tuple[int, int, int, int, int]] = []
-        if self.db._conn is not None:
-            rows = self.db._conn.execute(
-                "SELECT id, name FROM texts WHERE name LIKE ? LIMIT 60",
-                (f"%{q}%",),
-            ).fetchall()
+        rows = self.db.find_names(q, limit=60)
+        if rows:
             for code, nm in rows:
                 mapped = self._pwd_to_cids.get(code) or (
                     [self.db._pwd_to_cid[code]] if code in self.db._pwd_to_cid else []
@@ -1524,19 +1520,19 @@ class DeckManager:
 
         if main_count < 40:
             is_legal = False
-            issues.append(f"主卡组数量不足 ({main_count}/40，至少需要 40 张)")
+            issues.append(tr("deck.main_too_few", main_count=main_count))
         elif main_count > 60:
             is_legal = False
-            issues.append(f"主卡组数量超限 ({main_count}/60，最多 60 张)")
+            issues.append(tr("deck.main_too_many", main_count=main_count))
 
         if extra_count > 15:
             is_legal = False
-            issues.append(f"额外卡组数量超限 ({extra_count}/15，最多 15 张)")
+            issues.append(tr("deck.extra_too_many", extra_count=extra_count))
 
         all_counts = Counter(main_cids + extra_cids)
         for cid, cnt in sorted(all_counts.items()):
             info = self.db.get_by_cid(cid)
-            cname = info.name if info else (game_names.get(cid) or f"卡#{cid}")
+            cname = info.name if info else (game_names.get(cid) or tr("card.number", cid=cid))
             limit = rules.limit_for(cid)
             rar_id = rare_map.get(cid, 0)
             rar_str = _rarity_label(rar_id) or "UR"
@@ -1547,12 +1543,19 @@ class DeckManager:
                 banlist_excess_cids[cid] = ban_excess
                 if limit == 0:
                     issues.append(
-                        f"{cname} (cid={cid}) 为禁止卡[禁]，当前 {cnt} 张（需移除 {cnt} 张）"
+                        tr("deck.issue_forbidden", cname=cname, cid=cid, cnt=cnt)
                     )
                 else:
                     issues.append(
-                        f"{cname} (cid={cid}) 超出卡表限制{_banlist_tag(limit)}，"
-                        f"当前 {cnt} 张 / 上限 {limit} 张（需移除 {ban_excess} 张）"
+                        tr(
+                            "deck.issue_limit",
+                            cname=cname,
+                            cid=cid,
+                            banlist_tag=_banlist_tag(limit),
+                            cnt=cnt,
+                            limit=limit,
+                            ban_excess=ban_excess,
+                        )
                     )
 
             own_excess = 0
@@ -1569,12 +1572,20 @@ class DeckManager:
                         if rar_str in craft_cost:
                             craft_cost[rar_str] += cost
                         issues.append(
-                            f"{cname} (cid={cid}) 持有不足：卡组 {cnt} 张 / 拥有 {owned} 张"
-                            f"（合法投入缺 {missing} 张，合成需 {cost} {rar_str} CP）"
+                            tr(
+                                "deck.issue_short",
+                                cname=cname,
+                                cid=cid,
+                                cnt=cnt,
+                                owned=owned,
+                                missing=missing,
+                                cost=cost,
+                                rar_str=rar_str,
+                            )
                         )
                     elif ban_excess == 0:
                         issues.append(
-                            f"{cname} (cid={cid}) 未拥有：卡组 {cnt} 张 / 拥有 {owned} 张（需移除 {own_excess} 张）"
+                            tr("deck.issue_unowned", cname=cname, cid=cid, cnt=cnt, owned=owned, own_excess=own_excess)
                         )
 
             remove_needed = max(ban_excess, own_excess)
@@ -1608,15 +1619,9 @@ class DeckManager:
             self._ensure_craft_rates(s_data)
 
             # Owned unique card count
-            owned_unique = 0
-            owned_map: Optional[Dict[int, int]] = None
-            cards = s_data.get("Cards")
-            if isinstance(cards, OwnedRef):
-                have = cards.as_dict(20).get("have")
-                if isinstance(have, OwnedRef):
-                    cnt = have.try_any("_count", "count")
-                    if isinstance(cnt, int):
-                        owned_unique = cnt
+            owned_details = self._read_owned_details(ctx, s_data)
+            owned_map = {cid: int(d.get("tn", 0)) for cid, d in owned_details.items()}
+            owned_unique = sum(1 for n in owned_map.values() if n > 0)
 
             # Regulation rule list
             regulations: Dict[int, str] = {}
@@ -1630,11 +1635,6 @@ class DeckManager:
 
             # Cached DeckList contents (if any decks have been opened)
             cached_lists = self._read_deck_list_cache(s_data)
-            if cached_lists:
-                owned_details = self._read_owned_details(ctx, s_data)
-                owned_map = {cid: int(d.get("tn", 0)) for cid, d in owned_details.items()}
-                if owned_details:
-                    owned_unique = len(owned_details)
 
             # Decks metadata
             main_deck_id = 0
@@ -1700,7 +1700,7 @@ class DeckManager:
                 regulations=regulations,
             )
         except Exception as exc:
-            return AccountDeckSummary(connected=False, pid=self.reader._pid, error=f"读取账号卡组概况失败: {exc}")
+            return AccountDeckSummary(connected=False, pid=self.reader._pid, error=tr("deck.account_failed", exc=exc))
 
     def get_deck_detail(
         self, deck_query: Optional[str] = None, pid: Optional[int] = None
@@ -1755,7 +1755,7 @@ class DeckManager:
                         main_cards=main_entries,
                         extra_cards=extra_entries,
                         audit=audit,
-                        message="已从当前打开的卡组编辑器实时读取",
+                        message=tr("deck.from_editor"),
                     )
 
             # 2. Look up in ClientWork.s_data['Deck']['list'] & 'DeckList'
@@ -1794,7 +1794,7 @@ class DeckManager:
                 avail = ", ".join(f"{m[1]}({m[0]})" for m in metas[:12])
                 return DeckDetailResult(
                     ok=False,
-                    error=f"未找到匹配 '{deck_query}' 的卡组。账号现有卡组: {avail}",
+                    error=tr("deck.not_found", deck_query=deck_query, avail=avail),
                 )
 
             did, dname, dreg = target_meta
@@ -1809,8 +1809,7 @@ class DeckManager:
                     game_lang=game_lang,
                     cards_loaded=False,
                     message=(
-                        f"卡组「{dname}」(ID={did}) 的构筑明细尚未从服务器缓存到客户端内存。"
-                        f"请在卡组界面点开该卡组，或调用 md_deck_edit_act(action=\"open_deck\", deck_query=\"{dname}\") 加载。"
+                        tr("deck.not_cached", dname=dname, did=did)
                     ),
                 )
 
@@ -1836,10 +1835,10 @@ class DeckManager:
                 main_cards=main_entries,
                 extra_cards=extra_entries,
                 audit=audit,
-                message="已从客户端内存缓存(DeckList)读取",
+                message=tr("deck.from_cache"),
             )
         except Exception as exc:
-            return DeckDetailResult(ok=False, error=f"读取卡组详情失败: {exc}")
+            return DeckDetailResult(ok=False, error=tr("deck.detail_failed", exc=exc))
 
     def search_inventory(
         self,
@@ -1894,15 +1893,10 @@ class DeckManager:
                 else:
                     matched_set: Set[int] = set()
                     # Match Chinese CardDB SQLite names
-                    if self.db._conn is not None:
-                        rows = self.db._conn.execute(
-                            "SELECT id FROM texts WHERE name LIKE ? LIMIT 500",
-                            (f"%{q}%",),
-                        ).fetchall()
-                        for (code,) in rows:
-                            cid = self.db._pwd_to_cid.get(code, 0)
-                            if cid > 0 and (cid in all_pool or not all_pool):
-                                matched_set.add(cid)
+                    for code, _name in self.db.find_names(q, limit=500):
+                        cid = self.db._pwd_to_cid.get(code, 0)
+                        if cid > 0 and (cid in all_pool or not all_pool):
+                            matched_set.add(cid)
                     # Match active-language game names
                     for cid, gn in game_names.items():
                         if q_low in gn.lower() and (cid in all_pool or not all_pool):
@@ -1912,6 +1906,13 @@ class DeckManager:
                         if q_low in (entry.get("n") or "").lower() and (cid in all_pool or not all_pool):
                             matched_set.add(cid)
                     candidate_cids = sorted(matched_set)
+
+            # Cards named like this only in a language that is neither shown nor used by the game
+            other_name_cids: Set[int] = set()
+            if q and not q.isdigit() and not any(q_low in gn.lower() for gn in game_names.values()):
+                other_name_cids = {
+                    self.db._pwd_to_cid.get(code, 0) for code, _name in self.db.find_names(q, limit=500)
+                }
 
             # Filter & build results
             matched_items: List[Tuple[int, OwnedCardInfo]] = []
@@ -1936,7 +1937,7 @@ class DeckManager:
                     continue
 
                 info = self.db.get_by_cid(cid)
-                cn_name = info.name if info else (game_names.get(cid) or f"卡#{cid}")
+                cn_name = info.name if info else (game_names.get(cid) or tr("card.number", cid=cid))
                 gname = game_names.get(cid, "")
                 pwd = info.code if (info and info.code > 0) else self.db.cid_to_password(cid)
 
@@ -1955,7 +1956,7 @@ class DeckManager:
                             match_rank = 0
                         elif cn_low.startswith(q_low) or gn_low.startswith(q_low):
                             match_rank = 1
-                        elif q_low in cn_low or q_low in gn_low:
+                        elif q_low in cn_low or q_low in gn_low or cid in other_name_cids:
                             match_rank = 2
                         else:
                             continue
@@ -2008,7 +2009,7 @@ class DeckManager:
                 cp=cp,
             )
         except Exception as exc:
-            return InventorySearchResult(ok=False, query=query, error=f"查询卡池/持有卡片失败: {exc}")
+            return InventorySearchResult(ok=False, query=query, error=tr("deck.inventory_failed", exc=exc))
 
     def check_cards(
         self,
@@ -2042,7 +2043,7 @@ class DeckManager:
         for q in cleaned:
             resolved = self.resolve_card(q)
             if resolved is None:
-                results.append(CardCheckItem(query=q, found=False, error=f"未匹配到卡片: {q}"))
+                results.append(CardCheckItem(query=q, found=False, error=tr("deck.card_no_match", query=q)))
                 continue
             cid, cn_name, game_name = resolved
             h = owned_details.get(cid)
@@ -2138,7 +2139,7 @@ class DeckManager:
         out: List[VisibleCollectionCard] = []
         for idx, (ux, uy, cid, inv, rar, btn) in enumerate(raw_strips):
             info = self.db.get_by_cid(cid)
-            cn_name = info.name if info else (game_names.get(cid) or f"卡#{cid}")
+            cn_name = info.name if info else (game_names.get(cid) or tr("card.number", cid=cid))
             gname = game_names.get(cid, "")
             h = owned_details.get(cid)
             owned = int(h.get("tn", 0)) if h else inv
@@ -2223,7 +2224,7 @@ class DeckManager:
             or rare_map.get(cid, 0)
         )
         info = self.db.get_by_cid(cid)
-        cn_name = info.name if info else (game_names.get(cid) or f"卡#{cid}")
+        cn_name = info.name if info else (game_names.get(cid) or tr("card.number", cid=cid))
         gname = game_names.get(cid, "")
         lim = rules.limit_for(cid)
 
@@ -2275,7 +2276,7 @@ class DeckManager:
                     top_view=ui.top_view,
                     game_lang=game_lang,
                     cp=cp,
-                    error=f"当前不在卡组编辑器界面（当前界面: {ui.top_view}）。可先调用 open_deck 打开目标卡组。",
+                    error=tr("deck.editor_not_open", top_view=ui.top_view),
                 )
 
             game_names = self._ensure_game_names(ctx, game_lang)
@@ -2329,7 +2330,7 @@ class DeckManager:
             )
         except Exception as exc:
             return DeckEditorState(
-                ok=False, in_editor=False, error=f"读取卡组编辑器状态失败: {exc}"
+                ok=False, in_editor=False, error=tr("deck.editor_failed", exc=exc)
             )
 
     # ------------------------------------------------------------------
@@ -2338,13 +2339,13 @@ class DeckManager:
 
     def _require_window(self) -> Tuple[Optional[int], str]:
         if not IS_WINDOWS:
-            return None, "卡组编辑自动化仅支持在 Windows 侧运行"
+            return None, tr("deck.windows_only")
         ok, err = self.reader.ensure_connected()
         if not ok or self.reader._pid is None:
-            return None, err or "未连接到 masterduel.exe"
+            return None, err or tr("act.not_connected")
         hwnd = self.actuator.win.find_window(self.reader._pid)
         if not hwnd:
-            return None, f"未找到 masterduel.exe (PID={self.reader._pid}) 窗口"
+            return None, tr("act.no_window", pid=self.reader._pid)
         return hwnd, ""
 
     def _click_selection_btn(
@@ -2366,11 +2367,11 @@ class DeckManager:
         _, _, cw, ch = self.actuator.win.get_client_geometry(hwnd)
         center = _vp_center(btn)
         if center is None:
-            return False, f"目标按钮 [{label}] 无有效屏幕坐标 (viewPoints 为空)"
+            return False, tr("act.button_no_position", label=label)
         ux, uy = center
         wx, wy, cw, ch = self.actuator._unity_to_screen(hwnd, ux, uy)
         if not (0 <= ux <= cw and 0 <= uy <= ch):
-            return False, f"目标按钮 [{label}] 坐标 ({ux:.1f},{uy:.1f}) 超出窗口可视区域 ({cw}x{ch})"
+            return False, tr("act.button_off_screen", label=label, ux=ux, uy=uy, cw=cw, ch=ch)
 
         self.actuator.win.ensure_foreground(hwnd)
         offsets = [(0, 0), (4, 0), (-4, 0), (0, -4), (0, 4)]
@@ -2394,8 +2395,14 @@ class DeckManager:
         if not matched and strict_hover:
             return (
                 False,
-                f"悬停校验未命中 [{label}] (期望 {hex(btn.a)}, 实际指向 {hex(pointed) if pointed else 'None'}, "
-                f"坐标=({wx},{wy}))，已中止右键防止误触",
+                tr(
+                    "deck.right_hover_miss",
+                    label=label,
+                    a=hex(btn.a),
+                    pointed=hex(pointed) if pointed else 'None',
+                    wx=wx,
+                    wy=wy,
+                ),
             )
 
         self.actuator.win.right_click()
@@ -2424,10 +2431,7 @@ class DeckManager:
                 (
                     b
                     for b in ui.buttons
-                    if any(
-                        k in b.label.lower() or k in b.go_path.lower()
-                        for k in ("close", "ok", "next", "skip", "关闭", "确认", "确定", "跳过")
-                    )
+                    if button_has(b, ("close", "ok", "next", "skip", "关闭", "确认", "确定", "跳过"), in_path=True)
                 ),
                 None,
             )
@@ -2522,6 +2526,9 @@ class DeckManager:
         # If user gave an exact match (CN or game language), prefer game_name when available
         if game_name and (q.lower() == game_name.lower() or q == cn_name):
             return game_name, resolved
+        # Found through a name in another language, which the game's own search would not know
+        if game_name and q.lower() not in game_name.lower() and q.lower() not in cn_name.lower():
+            return game_name, resolved
         return q, resolved
 
     def _wait_editor_loaded(self, timeout_sec: float = 4.0) -> None:
@@ -2556,9 +2563,9 @@ class DeckManager:
     ) -> Tuple[Optional[DeckMeta], str]:
         summary = self.get_account_summary()
         if not summary.connected:
-            return None, summary.error or "未连接到 masterduel.exe"
+            return None, summary.error or tr("act.not_connected")
         if not summary.decks:
-            return None, "当前账号没有任何卡组"
+            return None, tr("deck.no_decks")
         q = (deck_query or "").strip()
         if not q:
             target = next((d for d in summary.decks if d.is_main), summary.decks[0])
@@ -2575,7 +2582,7 @@ class DeckManager:
         if found:
             return found, ""
         avail = ", ".join(f"{d.name}({d.deck_id})" for d in summary.decks[:12])
-        return None, f"未找到匹配 '{deck_query}' 的卡组。账号现有卡组: {avail}"
+        return None, tr("deck.not_found", deck_query=deck_query, avail=avail)
 
     def _dismiss_common_popups_and_sheets(
         self, hwnd: int, steps: List[str], max_attempts: int = 5
@@ -2591,17 +2598,14 @@ class DeckManager:
                     (
                         b
                         for b in ui.buttons
-                        if any(
-                            k in b.label.lower()
-                            for k in ("close", "ok", "skip", "关闭", "确定", "跳过")
-                        )
+                        if button_has(b, ("close", "ok", "skip", "关闭", "确定", "跳过"))
                     ),
                     None,
                 ) or next(
                     (
                         b
                         for b in ui.buttons
-                        if "next" in b.go_path.lower() or "确认" in b.label
+                        if "next" in b.go_path.lower() or "确认" in b.match_label
                     ),
                     None,
                 )
@@ -2618,7 +2622,7 @@ class DeckManager:
                     (
                         b
                         for b in ui.buttons
-                        if ("cancel" in b.label.lower() or "取消" in b.label)
+                        if ("cancel" in b.match_label.lower() or "取消" in b.match_label)
                         and "block" not in b.go_path.lower()
                         and "closebutton" not in b.go_path.lower()
                     ),
@@ -2638,15 +2642,15 @@ class DeckManager:
         if ctx is None:
             return False, err
         if self._find_deck_editor_vc(ctx) is not None:
-            return False, "当前正处于卡组编辑器中，请先执行 save 或 exit 退出编辑器再执行该操作"
+            return False, tr("nav.leave_editor_save_exit")
 
         for _ in range(6):
             self._dismiss_common_popups_and_sheets(hwnd, steps)
             ui = self.actuator.read_ui(include_duel_field=False)
             if not ui.connected:
-                return False, ui.error or "读取 UI 失败"
+                return False, ui.error or tr("nav.ui_failed")
             if ui.in_duel:
-                return False, "当前处于决斗中，无法切换卡组管理界面"
+                return False, tr("nav.in_duel")
             if ui.top_view == "HomeViewController" and not ui.dialog_stack:
                 if ui.buttons:
                     return True, ""
@@ -2663,7 +2667,7 @@ class DeckManager:
                 None,
             )
             if back_btn is None or back_btn.btn_ref is None:
-                return False, f"无法从当前界面 [{ui.top_view}] 返回主大厅（未找到返回按钮）"
+                return False, tr("nav.no_way_home", top_view=ui.top_view)
             ok_b, err_b = self._click_selection_btn(
                 hwnd, back_btn.btn_ref, f"Back({ui.top_view})", steps, post_wait=0.55
             )
@@ -2680,7 +2684,7 @@ class DeckManager:
         ui_end = self.actuator.read_ui(include_duel_field=False)
         if ui_end.top_view == "HomeViewController":
             return True, ""
-        return False, f"返回主大厅超时，当前停留在 [{ui_end.top_view}]"
+        return False, tr("nav.home_timeout", top_view=ui_end.top_view)
 
     def _navigate_to_deck_select(self, hwnd: int, steps: List[str]) -> Tuple[bool, str]:
         """Ensure game is on DeckSelectViewController2 (with no modal sheet open)."""
@@ -2688,12 +2692,12 @@ class DeckManager:
         if ctx is None:
             return False, err
         if self._find_deck_editor_vc(ctx) is not None:
-            return False, "当前正处于卡组编辑器中，请先执行 save 或 exit 退出编辑器"
+            return False, tr("nav.leave_editor")
 
         self._dismiss_common_popups_and_sheets(hwnd, steps)
         ui = self.actuator.read_ui(include_duel_field=False)
         if not ui.connected:
-            return False, ui.error or "读取 UI 失败"
+            return False, ui.error or tr("nav.ui_failed")
 
         # If on DeckBrowserViewController (child of DeckSelect), just click Back once
         if "DeckBrowserViewController" in ui.content_stack and "DeckSelectViewController2" in ui.content_stack:
@@ -2720,17 +2724,17 @@ class DeckManager:
             (
                 b
                 for b in ui.buttons
-                if b.label.strip().upper() == "DECK"
+                if b.match_label.strip().upper() == "DECK"
                 or "DECK" in [t.strip().upper() for t in b.texts]
-                or "卡组" in b.label
-                or "牌组" in b.label
+                or "卡组" in b.match_label
+                or "牌组" in b.match_label
                 or "deckbutton" in b.go_path.lower()
                 or "btndeck" in b.go_path.lower()
             ),
             None,
         )
         if deck_btn is None or deck_btn.btn_ref is None:
-            return False, "在主大厅未找到 DECK / 卡组按钮"
+            return False, tr("nav.no_deck_button")
         ok1, err1 = self._click_selection_btn(
             hwnd, deck_btn.btn_ref, f"HomeDeck({deck_btn.label})", steps, post_wait=0.6
         )
@@ -2744,7 +2748,7 @@ class DeckManager:
             if "DeckSelectViewController2" in ui.content_stack and not ui.dialog_stack and ui.buttons:
                 return True, ""
             time.sleep(0.25)
-        return False, "进入卡组列表界面 (DeckSelectViewController2) 超时"
+        return False, tr("nav.deck_list_timeout")
 
     def _find_deck_select_vc(self, ctx: OwnedContext) -> Optional[OwnedRef]:
         try:
@@ -2829,7 +2833,7 @@ class DeckManager:
                     for b in ui.buttons
                     if q_low
                     and b.group == "DeckSelectGroup"
-                    and (q_low == b.label.lower() or any(q_low == t.lower() for t in b.texts))
+                    and (q_low == b.match_label.lower() or any(q_low == t.lower() for t in b.texts))
                 ),
                 None,
             )
@@ -2839,7 +2843,7 @@ class DeckManager:
                         b
                         for b in ui.buttons
                         if b.group == "DeckSelectGroup"
-                        and (q_low in b.label.lower() or any(q_low in t.lower() for t in b.texts))
+                        and (q_low in b.match_label.lower() or any(q_low in t.lower() for t in b.texts))
                     ),
                     None,
                 )
@@ -2853,7 +2857,7 @@ class DeckManager:
 
         ui = self.actuator.read_ui(include_duel_field=False)
         avail = ", ".join(b.label for b in ui.buttons if b.group == "DeckSelectGroup")[:180]
-        return False, f"在卡组选择界面未找到匹配 '{target_name}' (id={target_id}) 的卡组按钮。可见项: {avail}"
+        return False, tr("nav.deck_not_listed", target_name=target_name, target_id=target_id, avail=avail)
 
     def _open_deck_browser(
         self, hwnd: int, deck_query: Optional[str], steps: List[str]
@@ -2889,7 +2893,7 @@ class DeckManager:
                 b
                 for b in ui.buttons
                 if any(
-                    k in b.label.lower()
+                    k in b.match_label.lower()
                     for k in ("copy", "delete", "view /", "复制", "删除", "确认卡组", "コピー", "削除")
                 )
             ),
@@ -2897,7 +2901,7 @@ class DeckManager:
         )
         if browser_btn is None or browser_btn.btn_ref is None:
             avail = ", ".join(b.label for b in ui.buttons)
-            return None, f"在卡组菜单弹窗中未找到 'View / Copy / Delete Deck' 按钮。可见按钮: {avail}"
+            return None, tr("nav.no_browser_button", avail=avail)
 
         ok_br, err_br = self._click_selection_btn(
             hwnd, browser_btn.btn_ref, f"DeckBrowser({browser_btn.label})", steps, post_wait=0.6
@@ -2912,7 +2916,7 @@ class DeckManager:
                 time.sleep(0.3)
                 return meta, ""
             time.sleep(0.2)
-        return None, f"打开卡组「{meta.name}」浏览页 (DeckBrowserViewController) 超时"
+        return None, tr("nav.browser_timeout", name=meta.name)
 
     def _parse_target_deck_spec(
         self, cards: Optional[List[Any]], ydk: Optional[str]
@@ -2977,12 +2981,17 @@ class DeckManager:
                 q = s
                 m_pre = re.match(r"^(\d+)\s*[xX×*]\s*(.+)$", s)
                 m_suf = re.match(r"^(.+?)\s*[xX×*]\s*(\d+)$", s)
+                # Up to 3 copies only, so "7 Colored Fish" stays a card name.
+                m_plain = re.match(r"^([1-3])\s+(.+)$", s)
                 if m_pre:
                     qty = max(1, int(m_pre.group(1)))
                     q = m_pre.group(2).strip()
                 elif m_suf:
                     q = m_suf.group(1).strip()
                     qty = max(1, int(m_suf.group(2)))
+                elif m_plain:
+                    qty = int(m_plain.group(1))
+                    q = m_plain.group(2)
                 _add_resolved(q, qty, forced_section=None)
 
         return dict(main_counts), dict(extra_counts), unresolved
@@ -3113,10 +3122,7 @@ class DeckManager:
             ok=False,
             action=act,
             message=(
-                f"不支持的卡组编辑操作 '{action}'。"
-                "支持: open_deck, create_deck, copy_deck, delete_deck, rename_deck, reset_deck, "
-                "set_active_deck, sync_deck, dismantle_excess, search, clear_search, toggle_unowned, "
-                "add_card, remove_card, clear_illegal, select_card, craft_card, dismantle_card, save, exit"
+                tr("deck_edit.bad_action", action=action)
             ),
         )
 
@@ -3165,7 +3171,7 @@ class DeckManager:
                 return DeckActionResult(
                     ok=True,
                     action="open_deck",
-                    message=f"已在卡组编辑器中编辑「{cur_name}」(ID={cur_id})",
+                    message=tr("deck_edit.already_open", cur_name=cur_name, cur_id=cur_id),
                     steps=steps,
                     editor_state=self.get_editor_state(),
                 )
@@ -3173,8 +3179,7 @@ class DeckManager:
                 ok=False,
                 action="open_deck",
                 message=(
-                    f"当前正在编辑另一套卡组「{cur_name}」(ID={cur_id})。"
-                    "请先执行 save/exit 退出后再打开其他卡组。"
+                    tr("deck_edit.other_open", cur_name=cur_name, cur_id=cur_id)
                 ),
                 editor_state=self.get_editor_state(),
             )
@@ -3209,10 +3214,7 @@ class DeckManager:
                 (
                     b
                     for b in ui.buttons
-                    if any(
-                        k in b.label.lower()
-                        for k in ("edit deck", "编辑卡组", "编辑牌组", "デッキ編集", "edit")
-                    )
+                    if button_has(b, ("edit deck", "编辑卡组", "编辑牌组", "デッキ編集", "edit"))
                 ),
                 None,
             )
@@ -3236,7 +3238,7 @@ class DeckManager:
                 return DeckActionResult(
                     ok=True,
                     action="open_deck",
-                    message=f"已打开卡组编辑器:「{state.deck_name}」(ID={state.deck_id})",
+                    message=tr("deck_edit.opened", deck_name=state.deck_name, deck_id=state.deck_id),
                     steps=steps,
                     editor_state=state,
                 )
@@ -3245,7 +3247,7 @@ class DeckManager:
         return DeckActionResult(
             ok=False,
             action="open_deck",
-            message=f"打开卡组 '{target_name}' 超时，未能进入 DeckEditViewController2",
+            message=tr("deck_edit.open_timeout", target_name=target_name),
             steps=steps,
         )
 
@@ -3257,7 +3259,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="create_deck",
-                message=f"卡组槽位已满 ({summary_before.deck_count}/{summary_before.deck_max})，请先删除不需要的卡组",
+                message=tr("deck_edit.slots_full", deck_count=summary_before.deck_count, deck_max=summary_before.deck_max),
             )
 
         ok_nav, err_nav = self._navigate_to_deck_select(hwnd, steps)
@@ -3282,7 +3284,7 @@ class DeckManager:
                     b
                     for b in ui.buttons
                     if b.group == "DeckSelectGroup"
-                    and any(k in b.label.lower() for k in ("new deck", "create", "新建"))
+                    and any(k in b.match_label.lower() for k in ("new deck", "create", "新建"))
                 ),
                 None,
             )
@@ -3290,7 +3292,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="create_deck",
-                message="在卡组列表界面未找到新建卡组 (+) 按钮",
+                message=tr("deck_edit.no_new_button"),
                 steps=steps,
             )
 
@@ -3319,9 +3321,9 @@ class DeckManager:
                     (
                         b
                         for b in ui_now.buttons
-                        if any(k in b.label.lower() for k in ("create new", "新建", "新規作成", "从头创建"))
-                        and "copy" not in b.label.lower()
-                        and "复制" not in b.label
+                        if any(k in b.match_label.lower() for k in ("create new", "新建", "新規作成", "从头创建"))
+                        and "copy" not in b.match_label.lower()
+                        and "复制" not in b.match_label
                     ),
                     None,
                 ) or next(
@@ -3344,7 +3346,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="create_deck",
-                message="点击新建卡组后未能进入 DeckEditViewController2",
+                message=tr("deck_edit.new_failed"),
                 steps=steps,
             )
 
@@ -3355,15 +3357,15 @@ class DeckManager:
         if name and name.strip():
             rres = self._act_rename_deck(hwnd, name=name.strip(), steps=steps)
             if rres.ok:
-                renamed_note = f"，并已重命名为「{name.strip()}」"
+                renamed_note = tr("deck_edit.renamed_note", name=name.strip())
             else:
-                renamed_note = f"（重命名失败: {rres.message}）"
+                renamed_note = tr("deck_edit.rename_failed_note", message=rres.message)
 
         state = self.get_editor_state()
         return DeckActionResult(
             ok=True,
             action="create_deck",
-            message=f"已新建空卡组进入编辑器 (ID={state.deck_id}, 名称=「{state.deck_name}」){renamed_note}。完成后请调用 save 保存。",
+            message=tr("deck_edit.created", deck_id=state.deck_id, deck_name=state.deck_name, renamed_note=renamed_note),
             steps=steps,
             details={"deck_id": state.deck_id, "deck_name": state.deck_name},
             editor_state=state,
@@ -3379,7 +3381,11 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="copy_deck",
-                message=f"卡组槽位已满 ({summary_before.deck_count}/{summary_before.deck_max})，无法复制",
+                message=tr(
+                    "deck_edit.slots_full_copy",
+                    deck_count=summary_before.deck_count,
+                    deck_max=summary_before.deck_max,
+                ),
             )
         before_ids = {d.deck_id for d in summary_before.decks}
 
@@ -3393,10 +3399,10 @@ class DeckManager:
                 b
                 for b in ui.buttons
                 if "CopyButton" in b.go_path
-                or "copy deck" in b.label.lower()
-                or "复制卡组" in b.label
-                or "复制牌组" in b.label
-                or "コピー" in b.label
+                or "copy deck" in b.match_label.lower()
+                or "复制卡组" in b.match_label
+                or "复制牌组" in b.match_label
+                or "コピー" in b.match_label
             ),
             None,
         )
@@ -3404,7 +3410,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="copy_deck",
-                message="在卡组浏览页未找到 Copy Deck / 复制卡组按钮",
+                message=tr("deck_edit.no_copy_button"),
                 steps=steps,
             )
 
@@ -3430,10 +3436,7 @@ class DeckManager:
                     (
                         b
                         for b in ui_now.buttons
-                        if any(
-                            k in b.label.lower()
-                            for k in ("yes", "ok", "copy", "确定", "确认", "复制", "是")
-                        )
+                        if button_has(b, ("yes", "ok", "copy", "确定", "确认", "复制", "是"))
                     ),
                     None,
                 )
@@ -3463,7 +3466,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=True,
                 action="copy_deck",
-                message=f"已复制「{meta.name}」并进入编辑器 (ID={state.deck_id}, 名称=「{state.deck_name}」)",
+                message=tr("deck_edit.copied_open", name=meta.name, deck_id=state.deck_id, deck_name=state.deck_name),
                 steps=steps,
                 details={"source_deck_id": meta.deck_id, "new_deck_id": state.deck_id, "new_deck_name": state.deck_name},
                 editor_state=state,
@@ -3487,7 +3490,7 @@ class DeckManager:
                     return DeckActionResult(
                         ok=True,
                         action="copy_deck",
-                        message=f"已复制「{meta.name}」-> 新卡组「{st.deck_name}」(ID={new_deck_id}) 并保存",
+                        message=tr("deck_edit.copied_saved", name=meta.name, deck_name=st.deck_name, new_deck_id=new_deck_id),
                         steps=steps,
                         details={"source_deck_id": meta.deck_id, "new_deck_id": new_deck_id, "new_deck_name": st.deck_name},
                         editor_state=st,
@@ -3495,7 +3498,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=True,
                 action="copy_deck",
-                message=f"已复制卡组「{meta.name}」-> 新副本「{new_deck_name}」(ID={new_deck_id})",
+                message=tr("deck_edit.copied", name=meta.name, new_deck_name=new_deck_name, new_deck_id=new_deck_id),
                 steps=steps,
                 details={"source_deck_id": meta.deck_id, "new_deck_id": new_deck_id, "new_deck_name": new_deck_name},
             )
@@ -3503,7 +3506,7 @@ class DeckManager:
         return DeckActionResult(
             ok=False,
             action="copy_deck",
-            message=f"点击复制「{meta.name}」后未能确认新卡组生成，请调用 md_deck_list 检查",
+            message=tr("deck_edit.copy_unconfirmed", name=meta.name),
             steps=steps,
         )
 
@@ -3512,7 +3515,7 @@ class DeckManager:
     ) -> DeckActionResult:
         if not (deck_query or "").strip():
             return DeckActionResult(
-                ok=False, action="delete_deck", message="删除卡组必须明确指定 deck（ID 或卡组名）"
+                ok=False, action="delete_deck", message=tr("deck_edit.delete_needs_deck")
             )
         meta, merr = self._resolve_deck_meta(deck_query)
         if meta is None:
@@ -3525,14 +3528,13 @@ class DeckManager:
             "regulation_id": meta.regulation_id,
         }
         if not confirm:
-            main_warn = "（⚠ 这是当前主出战卡组！）" if meta.is_main else ""
+            main_warn = tr("deck_edit.is_main_warning") if meta.is_main else ""
             return DeckActionResult(
                 ok=True,
                 action="delete_deck",
                 dry_run=True,
                 message=(
-                    f"[安全预览/未执行] 计划永久删除卡组「{meta.name}」(ID={meta.deck_id}){main_warn}。"
-                    "如确认执行，请传 confirm=True。"
+                    tr("deck_edit.delete_preview", name=meta.name, deck_id=meta.deck_id, main_warn=main_warn)
                 ),
                 details=preview,
             )
@@ -3547,10 +3549,10 @@ class DeckManager:
                 b
                 for b in ui.buttons
                 if "DeleteButton" in b.go_path
-                or "delete deck" in b.label.lower()
-                or "删除卡组" in b.label
-                or "删除牌组" in b.label
-                or "削除" in b.label
+                or "delete deck" in b.match_label.lower()
+                or "删除卡组" in b.match_label
+                or "删除牌组" in b.match_label
+                or "削除" in b.match_label
             ),
             None,
         )
@@ -3558,7 +3560,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="delete_deck",
-                message="在卡组浏览页未找到 Delete Deck / 删除卡组按钮",
+                message=tr("deck_edit.no_delete_button"),
                 steps=steps,
             )
 
@@ -3577,12 +3579,9 @@ class DeckManager:
                     (
                         b
                         for b in ui_now.buttons
-                        if any(
-                            k in b.label.lower()
-                            for k in ("yes", "delete", "ok", "删除", "确定", "确认", "是")
-                        )
-                        and "cancel" not in b.label.lower()
-                        and "no" != b.label.strip().lower()
+                        if button_has(b, ("yes", "delete", "ok", "删除", "确定", "确认", "是"))
+                        and "cancel" not in b.match_label.lower()
+                        and "no" != b.match_label.strip().lower()
                     ),
                     None,
                 )
@@ -3600,7 +3599,7 @@ class DeckManager:
                 return DeckActionResult(
                     ok=True,
                     action="delete_deck",
-                    message=f"已永久删除卡组「{meta.name}」(ID={meta.deck_id})，当前剩余 {sum_now.deck_count} 套卡组",
+                    message=tr("deck_edit.deleted", name=meta.name, deck_id=meta.deck_id, deck_count=sum_now.deck_count),
                     steps=steps,
                     details={"deleted_deck_id": meta.deck_id, "deleted_name": meta.name, "remaining_decks": sum_now.deck_count},
                 )
@@ -3609,7 +3608,7 @@ class DeckManager:
         return DeckActionResult(
             ok=False,
             action="delete_deck",
-            message=f"删除卡组「{meta.name}」(ID={meta.deck_id}) 后未能确认移除，请检查界面",
+            message=tr("deck_edit.delete_unconfirmed", name=meta.name, deck_id=meta.deck_id),
             steps=steps,
         )
 
@@ -3618,14 +3617,14 @@ class DeckManager:
     ) -> DeckActionResult:
         new_name = (name or "").strip()
         if not new_name:
-            return DeckActionResult(ok=False, action="rename_deck", message="请提供新卡组名称 name")
+            return DeckActionResult(ok=False, action="rename_deck", message=tr("deck_edit.rename_needs_name"))
 
         ctx, err = self._connect_ctx()
         if ctx is None:
             return DeckActionResult(ok=False, action="rename_deck", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="rename_deck", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="rename_deck", message=tr("deck_edit.no_editor"))
 
         dv = vc.try_get("m_DeckView")
         ha = dv.try_get("m_HeaderArea") if isinstance(dv, OwnedRef) else None
@@ -3633,7 +3632,7 @@ class DeckManager:
         inp_btn = inp.try_get("m_InputButtonCache") if isinstance(inp, OwnedRef) else None
         if not isinstance(inp_btn, OwnedRef):
             return DeckActionResult(
-                ok=False, action="rename_deck", message="未找到卡组名称输入框按钮 (m_DeckNameInput)"
+                ok=False, action="rename_deck", message=tr("deck_edit.no_name_input")
             )
 
         ok1, err1 = self._click_selection_btn(
@@ -3663,9 +3662,9 @@ class DeckManager:
         state = self.get_editor_state()
         ok = state.deck_name == new_name
         msg = (
-            f"已将当前卡组重命名为「{state.deck_name}」（请调用 save 保存到服务器）"
+            tr("deck_edit.renamed", deck_name=state.deck_name)
             if ok
-            else f"已输入名称「{new_name}」，但当前内存卡组名为「{state.deck_name}」"
+            else tr("deck_edit.rename_mismatch", new_name=new_name, deck_name=state.deck_name)
         )
         return DeckActionResult(
             ok=ok,
@@ -3682,7 +3681,7 @@ class DeckManager:
         state = self.get_editor_state()
         if not state.in_editor:
             return DeckActionResult(
-                ok=False, action="reset_deck", message=state.error or "当前不在卡组编辑器界面"
+                ok=False, action="reset_deck", message=state.error or tr("deck_edit.no_editor")
             )
         if not confirm:
             return DeckActionResult(
@@ -3690,15 +3689,19 @@ class DeckManager:
                 action="reset_deck",
                 dry_run=True,
                 message=(
-                    f"[安全预览/未执行] 计划清空当前编辑器卡组「{state.deck_name}」的全部卡片"
-                    f"（主卡组 {state.main_count} 张 / 额外 {state.extra_count} 张）。如确认请传 confirm=True。"
+                    tr(
+                        "deck_edit.reset_preview",
+                        deck_name=state.deck_name,
+                        main_count=state.main_count,
+                        extra_count=state.extra_count,
+                    )
                 ),
                 details={"main_count": state.main_count, "extra_count": state.extra_count},
             )
 
         if state.main_count == 0 and state.extra_count == 0:
             return DeckActionResult(
-                ok=True, action="reset_deck", message="当前卡组已是空卡组", editor_state=state
+                ok=True, action="reset_deck", message=tr("deck_edit.reset_empty"), editor_state=state
             )
 
         ctx, err = self._connect_ctx()
@@ -3710,7 +3713,7 @@ class DeckManager:
         rst_btn = ha.try_get("m_ResetDeckButton") if isinstance(ha, OwnedRef) else None
         if not isinstance(rst_btn, OwnedRef):
             return DeckActionResult(
-                ok=False, action="reset_deck", message="未找到清空卡组按钮 (m_ResetDeckButton)"
+                ok=False, action="reset_deck", message=tr("deck_edit.no_reset_button")
             )
 
         ok1, err1 = self._click_selection_btn(
@@ -3728,9 +3731,9 @@ class DeckManager:
                     (
                         b
                         for b in ui.buttons
-                        if any(k in b.label.lower() for k in ("yes", "ok", "clear", "reset", "是", "确定", "清空"))
-                        and "cancel" not in b.label.lower()
-                        and "no" != b.label.strip().lower()
+                        if button_has(b, ("yes", "ok", "clear", "reset", "是", "确定", "清空"))
+                        and "cancel" not in b.match_label.lower()
+                        and "no" != b.match_label.strip().lower()
                     ),
                     None,
                 )
@@ -3746,7 +3749,7 @@ class DeckManager:
                 return DeckActionResult(
                     ok=True,
                     action="reset_deck",
-                    message=f"已清空卡组「{st2.deck_name}」全部卡片",
+                    message=tr("deck_edit.reset_all", deck_name=st2.deck_name),
                     steps=steps,
                     editor_state=st2,
                 )
@@ -3758,9 +3761,9 @@ class DeckManager:
             ok=ok,
             action="reset_deck",
             message=(
-                f"已清空卡组「{st_end.deck_name}」"
+                tr("deck_edit.reset_done", deck_name=st_end.deck_name)
                 if ok
-                else f"清空后仍剩余 主{st_end.main_count}/额外{st_end.extra_count}"
+                else tr("deck_edit.reset_partial", main_count=st_end.main_count, extra_count=st_end.extra_count)
             ),
             steps=steps,
             editor_state=st_end,
@@ -3771,7 +3774,7 @@ class DeckManager:
     ) -> DeckActionResult:
         if not (deck_query or "").strip():
             return DeckActionResult(
-                ok=False, action="set_active_deck", message="请指定要设为出战卡组的 deck（ID 或卡组名）"
+                ok=False, action="set_active_deck", message=tr("deck_edit.active_needs_deck")
             )
         meta, merr = self._resolve_deck_meta(deck_query)
         if meta is None:
@@ -3780,7 +3783,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=True,
                 action="set_active_deck",
-                message=f"「{meta.name}」(ID={meta.deck_id}) 已经是当前 Standard/Ranked 主出战卡组",
+                message=tr("deck_edit.active_already", name=meta.name, deck_id=meta.deck_id),
                 details={"main_deck_id": meta.deck_id, "name": meta.name},
             )
 
@@ -3797,14 +3800,14 @@ class DeckManager:
                         b
                         for b in ui.buttons
                         if "DUEL" in [t.strip().upper() for t in b.texts]
-                        or b.label.strip().upper() == "DUEL"
-                        or "决斗" in b.label
+                        or b.match_label.strip().upper() == "DUEL"
+                        or "决斗" in b.match_label
                     ),
                     None,
                 )
                 if duel_btn is None or duel_btn.btn_ref is None:
                     return DeckActionResult(
-                        ok=False, action="set_active_deck", message="在主大厅未找到 DUEL 按钮", steps=steps
+                        ok=False, action="set_active_deck", message=tr("deck_edit.no_duel_button"), steps=steps
                     )
                 ok1, err1 = self._click_selection_btn(
                     hwnd, duel_btn.btn_ref, "HomeDuel", steps, post_wait=0.6
@@ -3826,15 +3829,15 @@ class DeckManager:
                     b
                     for b in ui.buttons
                     if "ButtonRankMatch" in b.go_path
-                    or "standard" in b.label.lower()
-                    or "排位" in b.label
-                    or "标准" in b.label
+                    or "standard" in b.match_label.lower()
+                    or "排位" in b.match_label
+                    or "标准" in b.match_label
                 ),
                 None,
             )
             if rank_btn is None or rank_btn.btn_ref is None:
                 return DeckActionResult(
-                    ok=False, action="set_active_deck", message="在 DUEL 页面未找到 Standard / 排位赛入口", steps=steps
+                    ok=False, action="set_active_deck", message=tr("deck_edit.no_ranked_button"), steps=steps
                 )
             ok2, err2 = self._click_selection_btn(
                 hwnd, rank_btn.btn_ref, "ColosseumStandard", steps, post_wait=0.6
@@ -3857,7 +3860,7 @@ class DeckManager:
         )
         if deck_slot is None or deck_slot.btn_ref is None:
             return DeckActionResult(
-                ok=False, action="set_active_deck", message="在排位界面未找到当前卡组槽位 (ButtonDeck)", steps=steps
+                ok=False, action="set_active_deck", message=tr("deck_edit.no_deck_slot"), steps=steps
             )
         ok3, err3 = self._click_selection_btn(
             hwnd, deck_slot.btn_ref, f"ActiveDeckSlot({deck_slot.label})", steps, post_wait=0.55
@@ -3880,14 +3883,14 @@ class DeckManager:
                 (
                     b
                     for b in ui.buttons
-                    if any(k in b.label.lower() for k in ("change deck", "更换卡组", "切换卡组", "更换牌组", "切换牌组", "变更牌组", "デッキ変更"))
+                    if any(k in b.match_label.lower() for k in ("change deck", "更换卡组", "切换卡组", "更换牌组", "切换牌组", "变更牌组", "デッキ変更"))
                 ),
                 None,
             )
             if chg_btn is None or chg_btn.btn_ref is None:
                 avail = ", ".join(b.label for b in ui.buttons)
                 return DeckActionResult(
-                    ok=False, action="set_active_deck", message=f"未找到 'Change Decks' 按钮。可见: {avail}", steps=steps
+                    ok=False, action="set_active_deck", message=tr("deck_edit.no_change_button", avail=avail), steps=steps
                 )
             ok4, err4 = self._click_selection_btn(
                 hwnd, chg_btn.btn_ref, f"ChangeDecks({chg_btn.label})", steps, post_wait=0.6
@@ -3919,7 +3922,7 @@ class DeckManager:
                     ui_ok = self.actuator.read_ui(include_duel_field=False)
                     if ui_ok.dialog_stack and ui_ok.buttons:
                         ok_b = next(
-                            (b for b in ui_ok.buttons if any(k in b.label.lower() for k in ("ok", "yes", "确定", "确认"))),
+                            (b for b in ui_ok.buttons if button_has(b, ("ok", "yes", "确定", "确认"))),
                             ui_ok.buttons[0],
                         )
                         if ok_b.btn_ref is not None:
@@ -3931,7 +3934,7 @@ class DeckManager:
                 return DeckActionResult(
                     ok=True,
                     action="set_active_deck",
-                    message=f"已将「{meta.name}」(ID={meta.deck_id}) 设为当前 Standard/Ranked 主出战卡组",
+                    message=tr("deck_edit.active_done", name=meta.name, deck_id=meta.deck_id),
                     steps=steps,
                     details={"main_deck_id": meta.deck_id, "name": meta.name},
                 )
@@ -3941,11 +3944,10 @@ class DeckManager:
                     (
                         b
                         for b in ui_now.buttons
-                        if any(
-                            k in b.label.lower()
-                            for k in ("select deck", "use this deck", "set deck", "yes", "ok", "选择", "使用", "决定")
+                        if button_has(
+                            b, ("yes", "ok", "选择", "使用", "决定"), parts=("select deck", "use this deck", "set deck")
                         )
-                        and "cancel" not in b.label.lower()
+                        and "cancel" not in b.match_label.lower()
                     ),
                     None,
                 )
@@ -3961,9 +3963,9 @@ class DeckManager:
             ok=(sum_end.connected and sum_end.main_deck_id == meta.deck_id),
             action="set_active_deck",
             message=(
-                f"已将「{meta.name}」(ID={meta.deck_id}) 设为主出战卡组"
+                tr("deck_edit.active_set", name=meta.name, deck_id=meta.deck_id)
                 if (sum_end.connected and sum_end.main_deck_id == meta.deck_id)
-                else f"点击选择后主卡组 ID 仍为 {sum_end.main_deck_id}（期望 {meta.deck_id}）"
+                else tr("deck_edit.active_mismatch", main_deck_id=sum_end.main_deck_id, deck_id=meta.deck_id)
             ),
             steps=steps,
             details={"expected_deck_id": meta.deck_id, "actual_main_deck_id": sum_end.main_deck_id},
@@ -3982,7 +3984,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="sync_deck",
-                message="sync_deck 需要提供目标卡表 cards 列表或 ydk 文本",
+                message=tr("deck_edit.sync_needs_list"),
             )
 
         state = self.get_editor_state()
@@ -3990,7 +3992,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="sync_deck",
-                message=state.error or "当前不在卡组编辑器界面，请先 open_deck 或 create_deck",
+                message=state.error or tr("deck_edit.sync_no_editor"),
             )
 
         target_main, target_extra, unresolved = self._parse_target_deck_spec(cards, ydk)
@@ -3998,7 +4000,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="sync_deck",
-                message=f"未能解析出任何有效卡片（未识别: {', '.join(unresolved[:10])}）",
+                message=tr("deck_edit.sync_unparsed", items=', '.join(unresolved[:10])),
                 details={"unresolved": unresolved},
             )
 
@@ -4039,24 +4041,35 @@ class DeckManager:
             "target_audit": target_audit.to_dict(),
         }
 
-        if not confirm:
+        if not confirm or unresolved:
             lines = [
-                f"[安全预览/未执行] 计划将卡组「{state.deck_name}」同步为 主{len(target_main_list)}/额外{len(target_extra_list)}：",
-                f"  需移除 {rm_total} 张 ({len(to_remove)} 种) | 需添加 {add_total} 张 ({len(to_add)} 种)",
+                tr(
+                    "deck_edit.sync_preview",
+                    deck_name=state.deck_name,
+                    target_main_list_count=len(target_main_list),
+                    target_extra_list_count=len(target_extra_list),
+                ),
+                tr(
+                    "deck_edit.sync_counts",
+                    rm_total=rm_total,
+                    to_remove_count=len(to_remove),
+                    add_total=add_total,
+                    to_add_count=len(to_add),
+                ),
             ]
             if unresolved:
-                lines.append(f"  ⚠ 未识别卡片 ({len(unresolved)}): {', '.join(unresolved[:10])}")
+                lines.append(tr("deck_edit.sync_unknown", unresolved_count=len(unresolved), items=', '.join(unresolved[:10])))
             if not target_audit.is_legal:
-                lines.append(f"  ⚠ 目标卡表合规提醒 ({len(target_audit.issues)} 项): " + "; ".join(target_audit.issues[:4]))
+                lines.append(tr("deck_edit.sync_audit", issues_count=len(target_audit.issues)) + "; ".join(target_audit.issues[:4]))
             if to_remove:
-                rm_s = ", ".join(f"{self.db.name_by_cid(c)}x{n}" for c, n in list(sorted(to_remove.items()))[:10])
-                lines.append(f"  待移除: {rm_s}" + (" ..." if len(to_remove) > 10 else ""))
+                rm_s = ", ".join(tr("deck_edit.card_count", name=self.db.name_by_cid(c), count=n) for c, n in list(sorted(to_remove.items()))[:10])
+                lines.append(tr("deck_edit.sync_removing", rm_s=rm_s) + (" ..." if len(to_remove) > 10 else ""))
             if to_add:
-                add_s = ", ".join(f"{self.db.name_by_cid(c)}x{n}" for c, n in list(sorted(to_add.items()))[:10])
-                lines.append(f"  待添加: {add_s}" + (" ..." if len(to_add) > 10 else ""))
-            lines.append("如确认执行批量增删，请传 confirm=True（执行后不会自动保存，需手动调用 save）。")
+                add_s = ", ".join(tr("deck_edit.card_count", name=self.db.name_by_cid(c), count=n) for c, n in list(sorted(to_add.items()))[:10])
+                lines.append(tr("deck_edit.sync_adding", add_s=add_s) + (" ..." if len(to_add) > 10 else ""))
+            lines.append(tr("deck_edit.sync_blocked" if unresolved else "deck_edit.sync_confirm"))
             return DeckActionResult(
-                ok=True,
+                ok=not unresolved,
                 action="sync_deck",
                 dry_run=True,
                 message="\n".join(lines),
@@ -4067,7 +4080,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=True,
                 action="sync_deck",
-                message="当前编辑器卡组已与目标卡表完全一致，无需改动",
+                message=tr("deck_edit.sync_same"),
                 details=preview_details,
                 editor_state=state,
             )
@@ -4093,7 +4106,7 @@ class DeckManager:
             got = int(r.details.get("removed", 0))
             rm_ok += got
             if got < need_rm:
-                failures.append(f"移除失败:{self.db.name_by_cid(cid)}({got}/{need_rm})")
+                failures.append(tr("deck_edit.sync_remove_failed", card=self.db.name_by_cid(cid), got=got, need_rm=need_rm))
 
         for cid, need_add in sorted(to_add.items()):
             r = self._act_add_card(
@@ -4102,19 +4115,22 @@ class DeckManager:
             got = int(r.details.get("added", 0))
             add_ok += got
             if got < need_add:
-                failures.append(f"添加失败:{self.db.name_by_cid(cid)}({got}/{need_add})")
+                failures.append(tr("deck_edit.sync_add_failed", card=self.db.name_by_cid(cid), got=got, need_add=need_add))
 
         post_state = self.get_editor_state()
-        ok = len(failures) == 0 and len(unresolved) == 0
+        ok = len(failures) == 0
         msg = (
-            f"同步完成：移除 {rm_ok} 张，添加 {add_ok} 张 -> "
-            f"当前 主{post_state.main_count}/额外{post_state.extra_count}"
-            + ("（✓ 合法）" if (post_state.audit and post_state.audit.is_legal) else "（请检查合规状态）")
+            tr(
+                "deck_edit.sync_done",
+                rm_ok=rm_ok,
+                add_ok=add_ok,
+                main_count=post_state.main_count,
+                extra_count=post_state.extra_count,
+            )
+            + (tr("deck_edit.sync_legal") if (post_state.audit and post_state.audit.is_legal) else tr("deck_edit.sync_check"))
         )
         if failures:
-            msg += f"；部分失败: {', '.join(failures[:8])}"
-        if unresolved:
-            msg += f"；未识别: {', '.join(unresolved[:6])}"
+            msg += tr("deck_edit.sync_failures", items=', '.join(failures[:8]))
         return DeckActionResult(
             ok=ok,
             action="sync_deck",
@@ -4191,15 +4207,19 @@ class DeckManager:
             "current_cp": cp_before,
             "sample": excess_cards[:15],
         }
-        cp_s = ", ".join(f"{k}=+{v}" for k, v in est_cp.items() if v > 0) or "无"
+        cp_s = ", ".join(f"{k}=+{v}" for k, v in est_cp.items() if v > 0) or tr("deck_edit.none")
         if not confirm:
             return DeckActionResult(
                 ok=True,
                 action="dismantle_excess",
                 dry_run=True,
                 message=(
-                    f"[安全预览/未执行] 发现 {len(excess_cards)} 种共 {total_excess_copies} 张超过3张的可分解多余卡，"
-                    f"预计返还 CP: {cp_s}。如确认一键分解全部多余卡，请在卡组编辑器中传 confirm=True。"
+                    tr(
+                        "deck_edit.excess_preview",
+                        excess_cards_count=len(excess_cards),
+                        total_excess_copies=total_excess_copies,
+                        cp_s=cp_s,
+                    )
                 ),
                 details=preview,
             )
@@ -4208,7 +4228,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=True,
                 action="dismantle_excess",
-                message="当前账号没有超过 3 张的可分解多余卡片",
+                message=tr("deck_edit.excess_none"),
                 details=preview,
             )
 
@@ -4217,12 +4237,12 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="dismantle_excess",
-                message="执行批量分解多余卡需要先处于卡组编辑器界面 (DeckEditViewController2)",
+                message=tr("deck_edit.excess_no_editor"),
             )
         menu_btn = vc.try_get("m_MenuButton")
         if not isinstance(menu_btn, OwnedRef):
             return DeckActionResult(
-                ok=False, action="dismantle_excess", message="未找到右上角菜单按钮 (m_MenuButton)"
+                ok=False, action="dismantle_excess", message=tr("deck_edit.no_menu_button")
             )
 
         ok1, err1 = self._click_selection_btn(
@@ -4245,7 +4265,7 @@ class DeckManager:
                 b
                 for b in ui.buttons
                 if any(
-                    k in b.label.lower()
+                    k in b.match_label.lower()
                     for k in ("dismantle all extra", "多余", "余剰", "extra cards")
                 )
             ),
@@ -4255,7 +4275,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="dismantle_excess",
-                message="在编辑器菜单中未找到 'Dismantle All Extra Cards' 按钮",
+                message=tr("deck_edit.no_excess_button"),
                 steps=steps,
             )
         ok2, err2 = self._click_selection_btn(
@@ -4276,12 +4296,9 @@ class DeckManager:
                     (
                         b
                         for b in ui_now.buttons
-                        if any(
-                            k in b.label.lower()
-                            for k in ("dismantle", "yes", "ok", "close", "分解", "确定", "确认", "关闭")
-                        )
-                        and "cancel" not in b.label.lower()
-                        and "no" != b.label.strip().lower()
+                        if button_has(b, ("yes", "ok", "close", "分解", "确定", "确认", "关闭"), parts=("dismantle",))
+                        and "cancel" not in b.match_label.lower()
+                        and "no" != b.match_label.strip().lower()
                     ),
                     None,
                 )
@@ -4302,8 +4319,14 @@ class DeckManager:
             ok=True,
             action="dismantle_excess",
             message=(
-                f"已完成一键分解多余卡（约 {total_excess_copies} 张），"
-                f"当前 CP: UR={state.cp.get('UR',0)} SR={state.cp.get('SR',0)} R={state.cp.get('R',0)} N={state.cp.get('N',0)}"
+                tr(
+                    "deck_edit.excess_done",
+                    total_excess_copies=total_excess_copies,
+                    ur=state.cp.get('UR',0),
+                    sr=state.cp.get('SR',0),
+                    r=state.cp.get('R',0),
+                    n=state.cp.get('N',0),
+                )
             ),
             steps=steps,
             details={**preview, "after_cp": state.cp},
@@ -4314,14 +4337,14 @@ class DeckManager:
         self, hwnd: int, query: str, steps: List[str]
     ) -> DeckActionResult:
         if not query.strip():
-            return DeckActionResult(ok=False, action="search", message="请提供搜索关键字 query")
+            return DeckActionResult(ok=False, action="search", message=tr("deck_edit.search_needs_query"))
 
         ctx, err = self._connect_ctx()
         if ctx is None:
             return DeckActionResult(ok=False, action="search", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="search", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="search", message=tr("deck_edit.no_editor"))
 
         s_data = self._get_s_data(ctx)
         game_lang = self._read_game_lang(s_data)
@@ -4333,7 +4356,7 @@ class DeckManager:
         inp_btn = inp.try_get("m_InputButtonCache") if isinstance(inp, OwnedRef) else None
         if not isinstance(inp_btn, OwnedRef):
             return DeckActionResult(
-                ok=False, action="search", message="未找到卡池搜索输入框按钮 (m_InputButtonCache)"
+                ok=False, action="search", message=tr("deck_edit.no_search_input")
             )
 
         ok1, err1 = self._click_selection_btn(
@@ -4349,9 +4372,14 @@ class DeckManager:
         steps.append(f"search_type[{search_text}]")
 
         state = self.get_editor_state()
-        msg = f"已搜索「{search_text}」，当前可见卡池结果 {len(state.visible_collection)} 张"
+        msg = tr("deck_edit.searched", search_text=search_text, visible_collection_count=len(state.visible_collection))
         if resolved and search_text != query.strip():
-            msg = f"已将「{query.strip()}」解析为「{search_text}」并搜索，可见结果 {len(state.visible_collection)} 张"
+            msg = tr(
+                "deck_edit.searched_as",
+                query=query.strip(),
+                search_text=search_text,
+                visible_collection_count=len(state.visible_collection),
+            )
         return DeckActionResult(
             ok=True,
             action="search",
@@ -4371,14 +4399,14 @@ class DeckManager:
             return DeckActionResult(ok=False, action="clear_search", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="clear_search", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="clear_search", message=tr("deck_edit.no_editor"))
 
         cv = vc.try_get("m_CollectionView")
         fsa = cv.try_get("m_FilterAndSearchArea") if isinstance(cv, OwnedRef) else None
         clear_btn = fsa.try_get("m_ClearButton") if isinstance(fsa, OwnedRef) else None
         if not isinstance(clear_btn, OwnedRef):
             return DeckActionResult(
-                ok=False, action="clear_search", message="未找到清除搜索按钮 (m_ClearButton)"
+                ok=False, action="clear_search", message=tr("deck_edit.no_clear_button")
             )
 
         ok1, err1 = self._click_selection_btn(
@@ -4391,7 +4419,7 @@ class DeckManager:
         return DeckActionResult(
             ok=True,
             action="clear_search",
-            message="已清除搜索与筛选条件",
+            message=tr("deck_edit.search_cleared"),
             steps=steps,
             editor_state=state,
         )
@@ -4404,14 +4432,14 @@ class DeckManager:
             return DeckActionResult(ok=False, action="toggle_unowned", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="toggle_unowned", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="toggle_unowned", message=tr("deck_edit.no_editor"))
 
         cur_state = self._read_show_unowned(ctx, vc)
         if show_unowned is not None and cur_state is not None and cur_state == show_unowned:
             return DeckActionResult(
                 ok=True,
                 action="toggle_unowned",
-                message=f"「显示未拥有卡片」已处于 {'开启' if show_unowned else '关闭'} 状态",
+                message=tr("deck_edit.unowned_already", show_unowned=tr('common.on') if show_unowned else tr('common.off')),
                 steps=steps,
                 details={"show_unowned": cur_state},
                 editor_state=self.get_editor_state(),
@@ -4422,7 +4450,7 @@ class DeckManager:
         btn = fsa.try_get("m_NotOwnButton") if isinstance(fsa, OwnedRef) else None
         if not isinstance(btn, OwnedRef):
             return DeckActionResult(
-                ok=False, action="toggle_unowned", message="未找到未拥有卡切换按钮 (m_NotOwnButton)"
+                ok=False, action="toggle_unowned", message=tr("deck_edit.no_unowned_button")
             )
 
         ok1, err1 = self._click_selection_btn(
@@ -4435,7 +4463,7 @@ class DeckManager:
         return DeckActionResult(
             ok=True,
             action="toggle_unowned",
-            message=f"已切换「显示未拥有卡片」-> {'开启' if state.show_unowned else '关闭'}",
+            message=tr("deck_edit.unowned_switched", show_unowned=tr('common.on') if state.show_unowned else tr('common.off')),
             steps=steps,
             details={"show_unowned": state.show_unowned},
             editor_state=state,
@@ -4450,12 +4478,12 @@ class DeckManager:
         steps: List[str],
     ) -> DeckActionResult:
         if not card.strip():
-            return DeckActionResult(ok=False, action="add_card", message="请指定要添加的卡片 card")
+            return DeckActionResult(ok=False, action="add_card", message=tr("deck_edit.add_needs_card"))
 
         resolved = self.resolve_card(card)
         if resolved is None:
             return DeckActionResult(
-                ok=False, action="add_card", message=f"无法解析卡片「{card}」，请检查卡名或 CID"
+                ok=False, action="add_card", message=tr("deck_edit.card_unresolved_check", card=card)
             )
         cid, cn_name, game_name = resolved
 
@@ -4464,7 +4492,7 @@ class DeckManager:
             return DeckActionResult(ok=False, action="add_card", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="add_card", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="add_card", message=tr("deck_edit.no_editor"))
 
         # Check if already visible in collection grid
         btn = self._find_collection_card_button(ctx, vc, cid)
@@ -4475,7 +4503,7 @@ class DeckManager:
             sr = self._act_search(hwnd, query=search_kw, steps=steps)
             if not sr.ok:
                 return DeckActionResult(
-                    ok=False, action="add_card", message=f"搜索卡片失败: {sr.message}", steps=steps
+                    ok=False, action="add_card", message=tr("deck_edit.add_search_failed", message=sr.message), steps=steps
                 )
 
         added = 0
@@ -4498,8 +4526,8 @@ class DeckManager:
                     ok=added > 0,
                     action="add_card",
                     message=(
-                        f"在卡池可见列表中未找到 {cn_name} (cid={cid}, {game_name})"
-                        + (f"（此前已添加 {added} 张）" if added else "")
+                        tr("deck_edit.add_not_visible", cn_name=cn_name, cid=cid, game_name=game_name)
+                        + (tr("deck_edit.add_so_far", added=added) if added else "")
                     ),
                     steps=steps,
                     details={"cid": cid, "added": added},
@@ -4538,12 +4566,12 @@ class DeckManager:
         state = self.get_editor_state()
         ok = added == count
         msg = (
-            f"已添加 {added} 张 {cn_name} (cid={cid})"
+            tr("deck_edit.added", added=added, cn_name=cn_name, cid=cid)
             if added > 0
-            else f"未能添加 {cn_name} (cid={cid})（可能已达投入上限或卡组上限）"
+            else tr("deck_edit.add_failed", cn_name=cn_name, cid=cid)
         )
         if 0 < added < count:
-            msg += f"（请求 {count} 张，实际成功 {added} 张，可能达到上限）"
+            msg += tr("deck_edit.add_partial", count=count, added=added)
         return DeckActionResult(
             ok=ok,
             action="add_card",
@@ -4557,12 +4585,12 @@ class DeckManager:
         self, hwnd: int, card: str, count: int, steps: List[str]
     ) -> DeckActionResult:
         if not card.strip():
-            return DeckActionResult(ok=False, action="remove_card", message="请指定要移除的卡片 card")
+            return DeckActionResult(ok=False, action="remove_card", message=tr("deck_edit.remove_needs_card"))
 
         resolved = self.resolve_card(card)
         if resolved is None:
             return DeckActionResult(
-                ok=False, action="remove_card", message=f"无法解析卡片「{card}」"
+                ok=False, action="remove_card", message=tr("deck_edit.card_unresolved", card=card)
             )
         cid, cn_name, _game_name = resolved
 
@@ -4574,7 +4602,7 @@ class DeckManager:
             vc = self._find_deck_editor_vc(ctx)
             if vc is None:
                 return DeckActionResult(
-                    ok=False, action="remove_card", message="当前不在卡组编辑器界面", steps=steps
+                    ok=False, action="remove_card", message=tr("deck_edit.no_editor"), steps=steps
                 )
 
             m_ids, e_ids = self._read_live_deck_cids(vc)
@@ -4587,7 +4615,7 @@ class DeckManager:
                 return DeckActionResult(
                     ok=removed > 0,
                     action="remove_card",
-                    message=f"在卡组视图中未找到 {cn_name} (cid={cid}) 的可见卡片按钮",
+                    message=tr("deck_edit.remove_not_visible", cn_name=cn_name, cid=cid),
                     steps=steps,
                     details={"cid": cid, "removed": removed},
                     editor_state=self.get_editor_state(),
@@ -4624,9 +4652,9 @@ class DeckManager:
         state = self.get_editor_state()
         ok = removed > 0
         msg = (
-            f"已移除 {removed} 张 {cn_name} (cid={cid})"
+            tr("deck_edit.removed", removed=removed, cn_name=cn_name, cid=cid)
             if removed > 0
-            else f"卡组中未找到或未能移除 {cn_name} (cid={cid})"
+            else tr("deck_edit.remove_failed", cn_name=cn_name, cid=cid)
         )
         return DeckActionResult(
             ok=ok,
@@ -4643,7 +4671,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="clear_illegal",
-                message=state.error or "当前不在卡组编辑器界面",
+                message=state.error or tr("deck_edit.no_editor"),
                 editor_state=state,
             )
 
@@ -4651,7 +4679,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=True,
                 action="clear_illegal",
-                message="当前卡组没有需要移除的违规/超限/未拥有卡片",
+                message=tr("deck_edit.clean_nothing"),
                 details={"removed": []},
                 editor_state=state,
             )
@@ -4668,15 +4696,18 @@ class DeckManager:
                 failed_log.append({"cid": cid, "name": cn_name, "removed": got, "requested": need_rm})
 
         post_state = self.get_editor_state()
-        summary_parts = [f"{r['name']}x{r['removed']}" for r in removed_log]
-        msg = f"已清理违规卡片: {', '.join(summary_parts) if summary_parts else '无'}"
+        summary_parts = [tr("deck_edit.card_count", name=r["name"], count=r["removed"]) for r in removed_log]
+        msg = tr("deck_edit.clean_done", items=', '.join(summary_parts) if summary_parts else tr('deck_edit.none'))
         if failed_log:
-            fail_parts = [f"{f['name']}(缺{f['requested']-f['removed']})" for f in failed_log]
-            msg += f"；部分未能移除: {', '.join(fail_parts)}"
+            fail_parts = [tr("deck_edit.clean_missing", name=f['name'], requested=f['requested']-f['removed']) for f in failed_log]
+            msg += tr("deck_edit.clean_failures", items=', '.join(fail_parts))
         if post_state.audit:
             msg += (
-                f"；当前主卡组 {post_state.main_count} 张 / 额外 {post_state.extra_count} 张"
-                + ("（已合法）" if post_state.audit.is_legal else f"（剩余问题 {len(post_state.audit.issues)} 项）")
+                tr("deck_edit.clean_counts", main_count=post_state.main_count, extra_count=post_state.extra_count)
+                + (tr("deck_edit.clean_legal") if post_state.audit.is_legal else tr(
+                    "deck_edit.clean_issues",
+                    issues_count=len(post_state.audit.issues),
+                ))
             )
         return DeckActionResult(
             ok=len(failed_log) == 0,
@@ -4691,12 +4722,12 @@ class DeckManager:
         self, hwnd: int, card: str, steps: List[str]
     ) -> DeckActionResult:
         if not card.strip():
-            return DeckActionResult(ok=False, action="select_card", message="请指定要选中的卡片 card")
+            return DeckActionResult(ok=False, action="select_card", message=tr("deck_edit.select_needs_card"))
 
         resolved = self.resolve_card(card)
         if resolved is None:
             return DeckActionResult(
-                ok=False, action="select_card", message=f"无法解析卡片「{card}」"
+                ok=False, action="select_card", message=tr("deck_edit.card_unresolved", card=card)
             )
         cid, cn_name, game_name = resolved
 
@@ -4705,7 +4736,7 @@ class DeckManager:
             return DeckActionResult(ok=False, action="select_card", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="select_card", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="select_card", message=tr("deck_edit.no_editor"))
 
         # 1. Try deck view first, then currently visible collection grid
         btn = self._find_deck_card_button(vc, cid) or self._find_collection_card_button(ctx, vc, cid)
@@ -4724,7 +4755,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action="select_card",
-                message=f"未能定位到 {cn_name} (cid={cid}) 的卡片按钮",
+                message=tr("deck_edit.select_not_found", cn_name=cn_name, cid=cid),
                 steps=steps,
                 editor_state=self.get_editor_state(),
             )
@@ -4749,9 +4780,17 @@ class DeckManager:
         sel = state.selected_card
         ok = sel is not None and sel.cid == cid
         msg = (
-            f"已选中 {cn_name} (cid={cid}, {sel.rarity}, 拥有 {sel.owned}, 可合成={sel.can_craft}, 可分解={sel.can_dismantle})"
+            tr(
+                "deck_edit.selected",
+                cn_name=cn_name,
+                cid=cid,
+                rarity=sel.rarity,
+                owned=sel.owned,
+                can_craft=sel.can_craft,
+                can_dismantle=sel.can_dismantle,
+            )
             if sel
-            else f"已点击 {cn_name} (cid={cid})，但详情栏未加载该卡"
+            else tr("deck_edit.select_not_loaded", cn_name=cn_name, cid=cid)
         )
         return DeckActionResult(
             ok=ok,
@@ -4809,13 +4848,13 @@ class DeckManager:
     @staticmethod
     def _format_owned_breakdown(od: Dict[str, int]) -> str:
         parts = [
-            f"基础{od.get('basic', 0)}",
-            f"镜碎{od.get('glossy', 0)}",
-            f"钻碎{od.get('royal', 0)}",
+            tr("crafting.owned_basic", basic=od.get('basic', 0)),
+            tr("crafting.owned_glossy", glossy=od.get('glossy', 0)),
+            tr("crafting.owned_royal", royal=od.get('royal', 0)),
         ]
         if od.get("locked", 0):
-            parts.append(f"不可分{od.get('locked', 0)}")
-        return f"总{od.get('total', 0)}({'/'.join(parts)})"
+            parts.append(tr("crafting.owned_locked", locked=od.get('locked', 0)))
+        return tr("crafting.owned_total", total=od.get('total', 0), items='/'.join(parts))
 
     def _find_top_dialog_vc(
         self, ctx: OwnedContext, class_substr: str = ""
@@ -4919,7 +4958,7 @@ class DeckManager:
             (
                 b
                 for b in ui.buttons
-                if any(k in b.label.lower() or k in b.go_path.lower() for k in ("cancel", "取消", "close", "关闭"))
+                if any(k in b.match_label.lower() or k in b.go_path.lower() for k in ("cancel", "取消", "close", "关闭"))
                 and b.btn_ref is not None
             ),
             None,
@@ -4962,7 +5001,7 @@ class DeckManager:
             self._cancel_craft_dialog(hwnd, steps)
             return (
                 False,
-                f"安全拦截：无满足保护策略的可分解加工面（基础={basic}, 镜碎={glossy}, 钻碎={royal}, allow_royal={allow_royal}）",
+                tr("crafting.block_no_finish", basic=basic, glossy=glossy, royal=royal, allow_royal=allow_royal),
                 {"multi_finish": multi_finish, "allow_royal": allow_royal},
             )
 
@@ -4984,7 +5023,7 @@ class DeckManager:
                 self._cancel_craft_dialog(hwnd, steps)
                 return (
                     False,
-                    "安全拦截：该卡持有钻碎(Royal)且无法从 CardCraftDialog 读取当前选中加工面，已自动取消防止误分解",
+                    tr("crafting.block_royal_unreadable"),
                     safety_log,
                 )
             safety_log["inspection"] = "fallback_ui_only"
@@ -4999,7 +5038,7 @@ class DeckManager:
             self._cancel_craft_dialog(hwnd, steps)
             return (
                 False,
-                f"安全拦截：分解弹窗目标卡 cid={info['card_id']} 与预期 cid={cid} 不一致，已取消",
+                tr("crafting.block_wrong_card", card_id=info['card_id'], cid=cid),
                 safety_log,
             )
 
@@ -5024,7 +5063,7 @@ class DeckManager:
                     ok_sw, _ = self._click_selection_btn(
                         hwnd,
                         switch_btn,
-                        f"SwitchFinish(cur={FINISH_ID_TO_CN.get(cur_prem or 0, cur_prem)}->want={FINISH_ID_TO_CN[desired_prem]})",
+                        f"SwitchFinish(cur={FINISH_LABELS.get(cur_prem or 0, cur_prem)}->want={FINISH_LABELS[desired_prem]})",
                         steps,
                         strict_hover=False,
                         post_wait=0.3,
@@ -5045,21 +5084,21 @@ class DeckManager:
             self._cancel_craft_dialog(hwnd, steps)
             return (
                 False,
-                "安全拦截：分解弹窗当前指向钻碎(Royal)且无法切换至普通/镜碎面，已自动取消防止误分解钻碎",
+                tr("crafting.block_royal_selected"),
                 safety_log,
             )
         if desired_prem == 1 and cur_prem in (2, 3):
             self._cancel_craft_dialog(hwnd, steps)
             return (
                 False,
-                f"安全拦截：仍有基础面({basic}张)可分解，但弹窗当前指向{FINISH_ID_TO_CN.get(cur_prem, cur_prem)}且切换失败，已取消",
+                tr("crafting.block_basic_first", basic=basic, cur_prem=FINISH_LABELS.get(cur_prem, cur_prem)),
                 safety_log,
             )
         if multi_finish and cur_prem is None and royal > 0 and not allow_royal:
             self._cancel_craft_dialog(hwnd, steps)
             return (
                 False,
-                "安全拦截：多加工面卡片(含钻碎)未能读出当前选中加工面，为防止误分解钻碎已取消",
+                tr("crafting.block_finish_unknown"),
                 safety_log,
             )
 
@@ -5070,7 +5109,7 @@ class DeckManager:
                 self._cancel_craft_dialog(hwnd, steps)
                 return (
                     False,
-                    "安全拦截：分解弹窗文本疑似指向钻碎(Royal)，已自动取消防止误分解",
+                    tr("crafting.block_royal_text"),
                     safety_log,
                 )
 
@@ -5129,7 +5168,7 @@ class DeckManager:
                 self._cancel_craft_dialog(hwnd, steps)
                 return (
                     False,
-                    f"安全拦截：分解弹窗数量 craftNum={craft_num} 超过安全上限({avail_this})，已取消",
+                    tr("crafting.block_quantity", craft_num=craft_num, avail_this=avail_this),
                     safety_log,
                 )
 
@@ -5159,20 +5198,17 @@ class DeckManager:
                         return bref, bname
 
         def _is_non_confirm(b: Any) -> bool:
-            lbl = (b.label or "").strip().lower()
+            lbl = (b.match_label or "").strip().lower()
             gp = (b.go_path or "").lower()
             if lbl in ("+", "-", "＋", "－"):
                 return True
             return any(k in lbl or k in gp for k in _CRAFT_NON_CONFIRM_BTN_KEYS)
 
         safe_btns = [b for b in dlg_ui.buttons if b.btn_ref is not None and not _is_non_confirm(b)]
-        confirm_keys = (
-            ("generate", "craft", "生成", "合成", "yes", "ok", "确认", "确定")
-            if is_craft
-            else ("dismantle", "分解", "yes", "ok", "确认", "确定")
-        )
+        confirm_words = ("yes", "ok", "确认", "确定")
+        confirm_parts = ("generate", "craft", "生成", "合成") if is_craft else ("dismantle", "分解")
         matched = next(
-            (b for b in safe_btns if any(k in (b.label or "").lower() for k in confirm_keys)),
+            (b for b in safe_btns if button_has(b, confirm_words, parts=confirm_parts)),
             None,
         )
         if matched is None and len(safe_btns) == 1:
@@ -5283,10 +5319,7 @@ class DeckManager:
                         b
                         for b in post_ui.buttons
                         if b.btn_ref is not None
-                        and not any(
-                            fk in (b.label or "").lower() or fk in (b.go_path or "").lower()
-                            for fk in _CRAFT_SHOP_FORBIDDEN_KEYS
-                        )
+                        and not button_has(b, _CRAFT_SHOP_FORBIDDEN_KEYS, parts=_CRAFT_SHOP_FORBIDDEN_PARTS, in_path=True)
                     ]
 
                     # Priority 1: explicit Close / Later / Cancel / Back / No / BackShortcut
@@ -5294,10 +5327,7 @@ class DeckManager:
                         (
                             b
                             for b in safe_btns
-                            if any(
-                                sk in (b.label or "").lower() or sk in (b.go_path or "").lower()
-                                for sk in _CRAFT_SAFE_DISMISS_KEYS
-                            )
+                            if button_has(b, _CRAFT_SAFE_DISMISS_KEYS, in_path=True)
                         ),
                         None,
                     )
@@ -5308,10 +5338,7 @@ class DeckManager:
                             (
                                 b
                                 for b in safe_btns
-                                if any(
-                                    ok_k in (b.label or "").lower() or ok_k in (b.go_path or "").lower()
-                                    for ok_k in _CRAFT_OK_KEYS
-                                )
+                                if button_has(b, _CRAFT_OK_KEYS, in_path=True)
                             ),
                             None,
                         )
@@ -5394,13 +5421,13 @@ class DeckManager:
         allow_royal: bool = False,
     ) -> DeckActionResult:
         act_name = "craft_card" if is_craft else "dismantle_card"
-        verb = "合成" if is_craft else "分解"
+        craft_op = "craft" if is_craft else "dismantle"
         if not card.strip():
-            return DeckActionResult(ok=False, action=act_name, message=f"请指定要{verb}的卡片 card")
+            return DeckActionResult(ok=False, action=act_name, message=tr(f"crafting.{craft_op}_needs_card"))
 
         resolved = self.resolve_card(card)
         if resolved is None:
-            return DeckActionResult(ok=False, action=act_name, message=f"无法解析卡片「{card}」")
+            return DeckActionResult(ok=False, action=act_name, message=tr("deck_edit.card_unresolved", card=card))
         cid, cn_name, game_name = resolved
 
         before_snap, err = self._snapshot_card_craft_state(cid)
@@ -5449,23 +5476,42 @@ class DeckManager:
         if not confirm:
             owned_desc = self._format_owned_breakdown(before_owned)
             if is_craft:
-                delta_desc = f"消耗 {total_cp} {rar_str} CP（当前 {cur_cp}），当前持有 {owned_desc}"
+                delta_desc = tr(
+                    "crafting.craft_cost",
+                    total_cp=total_cp,
+                    rar_str=rar_str,
+                    cur_cp=cur_cp,
+                    owned_desc=owned_desc,
+                )
             else:
                 royal_note = (
-                    f"；⚠ 含钻碎 {royal_cnt} 张（默认受保护不分解，优先分解基础面）"
+                    tr("crafting.royal_protected", royal_cnt=royal_cnt)
                     if royal_cnt > 0 and not allow_royal
                     else ""
                 )
                 delta_desc = (
-                    f"预计返还约 {total_cp}+ {rar_str} CP（当前持有 {owned_desc}，安全可分 {safe_dismantleable} 张{royal_note}）"
+                    tr(
+                        "crafting.dismantle_return",
+                        total_cp=total_cp,
+                        rar_str=rar_str,
+                        owned_desc=owned_desc,
+                        safe_dismantleable=safe_dismantleable,
+                        royal_note=royal_note,
+                    )
                 )
             return DeckActionResult(
                 ok=True,
                 action=act_name,
                 dry_run=True,
                 message=(
-                    f"[安全预览/未执行] 计划{verb} {count} 张 {cn_name} (cid={cid}, {rar_str})，"
-                    f"{delta_desc}。如确认执行，请传 confirm=True。"
+                    tr(
+                        f"crafting.{craft_op}_preview",
+                        count=count,
+                        cn_name=cn_name,
+                        cid=cid,
+                        rar_str=rar_str,
+                        delta_desc=delta_desc,
+                    )
                 ),
                 details=preview_details,
             )
@@ -5474,7 +5520,14 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action=act_name,
-                message=f"{rar_str} CP 不足：合成 {count} 张 {cn_name} 需要 {total_cp} CP，当前仅有 {cur_cp} CP",
+                message=tr(
+                    "crafting.cp_short",
+                    rar_str=rar_str,
+                    count=count,
+                    cn_name=cn_name,
+                    total_cp=total_cp,
+                    cur_cp=cur_cp,
+                ),
                 details=preview_details,
             )
         if not is_craft and dismantleable < count:
@@ -5482,8 +5535,13 @@ class DeckManager:
                 ok=False,
                 action=act_name,
                 message=(
-                    f"可分解数量不足：{cn_name} 可分解 {dismantleable} 张"
-                    f"（{self._format_owned_breakdown(before_owned)}），请求分解 {count} 张"
+                    tr(
+                        "crafting.dismantle_too_many",
+                        cn_name=cn_name,
+                        dismantleable=dismantleable,
+                        before_owned=self._format_owned_breakdown(before_owned),
+                        count=count,
+                    )
                 ),
                 details=preview_details,
             )
@@ -5492,8 +5550,13 @@ class DeckManager:
                 ok=False,
                 action=act_name,
                 message=(
-                    f"安全保护：禁止默认分解钻碎(Royal)卡片！{cn_name} 当前持有 {self._format_owned_breakdown(before_owned)}，"
-                    f"不含钻碎仅可分解 {safe_dismantleable} 张（请求 {count} 张）。如确认要分解钻碎，请显式传 allow_royal=True。"
+                    tr(
+                        "crafting.block_royal_default",
+                        cn_name=cn_name,
+                        before_owned=self._format_owned_breakdown(before_owned),
+                        safe_dismantleable=safe_dismantleable,
+                        count=count,
+                    )
                 ),
                 details=preview_details,
             )
@@ -5504,7 +5567,7 @@ class DeckManager:
             return DeckActionResult(
                 ok=False,
                 action=act_name,
-                message=f"选中目标卡失败: {sel_res.message}",
+                message=tr("crafting.select_failed", message=sel_res.message),
                 steps=steps,
                 details=preview_details,
             )
@@ -5519,7 +5582,7 @@ class DeckManager:
         for idx in range(count):
             iter_snap, snap_err = self._snapshot_card_craft_state(cid, rar_id)
             if iter_snap is None:
-                abort_reason = snap_err or "读取卡片资源快照失败"
+                abort_reason = snap_err or tr("crafting.resources_failed")
                 break
             iter_owned = iter_snap["owned"]
             iter_before_total = iter_owned["total"]
@@ -5528,7 +5591,7 @@ class DeckManager:
             # Re-verify Royal guard before every single dismantle iteration
             if not is_craft and (not allow_royal) and (iter_owned["basic"] + iter_owned["glossy"]) <= 0:
                 abort_reason = (
-                    f"安全拦截：第 {idx + 1} 次分解前已无基础/镜碎可分解（剩余 {self._format_owned_breakdown(iter_owned)}），已停止保护钻碎"
+                    tr("crafting.stopped_for_royal", idx=idx + 1, iter_owned=self._format_owned_breakdown(iter_owned))
                 )
                 break
 
@@ -5538,7 +5601,7 @@ class DeckManager:
                 break
             vc = self._find_deck_editor_vc(ctx)
             if vc is None:
-                abort_reason = "未处于卡组编辑器界面 (DeckEditViewController2)"
+                abort_reason = tr("crafting.no_editor")
                 break
             det = vc.try_get("m_DetailView")
             ma = det.try_get("m_MenuArea") if isinstance(det, OwnedRef) else None
@@ -5548,12 +5611,12 @@ class DeckManager:
                 else None
             )
             if not _craft_widget_interactable(ctx, widget):
-                abort_reason = f"{cn_name} 的「{verb}」按钮当前不可交互（可能不可合成/分解或 CP 不足）"
+                abort_reason = tr(f"crafting.{craft_op}_button_disabled", cn_name=cn_name)
                 break
             btn = _craft_widget_button(widget)
             assert btn is not None
             ok1, err1 = self._click_selection_btn(
-                hwnd, btn, f"{verb}({cn_name})", steps, post_wait=0.55
+                hwnd, btn, tr(f"crafting.{craft_op}_step", cn_name=cn_name), steps, post_wait=0.55
             )
             if not ok1:
                 abort_reason = err1
@@ -5569,7 +5632,7 @@ class DeckManager:
                 time.sleep(0.15)
 
             if not dlg_ui.dialog_stack or not dlg_ui.buttons:
-                abort_reason = f"点击{verb}后未出现确认弹窗"
+                abort_reason = tr(f"crafting.{craft_op}_no_dialog")
                 break
 
             # Multi-finish & quantity safety verification for dismantle
@@ -5591,18 +5654,18 @@ class DeckManager:
 
             if is_craft and not self._set_craft_quantity(hwnd, cid, count, steps):
                 self._cancel_craft_dialog(hwnd, steps)
-                abort_reason = f"合成弹窗张数未能设为 {count}（已取消弹窗）"
+                abort_reason = tr("crafting.craft_quantity_failed", count=count)
                 break
 
             ctx_c, _ = self._connect_ctx()
             confirm_ref, confirm_lbl = self._pick_craft_confirm_button(ctx_c, is_craft, dlg_ui)
             if confirm_ref is None:
                 self._cancel_craft_dialog(hwnd, steps)
-                abort_reason = f"未在{verb}弹窗中找到安全的确认按钮（已取消弹窗）"
+                abort_reason = tr(f"crafting.{craft_op}_no_confirm")
                 break
 
             ok2, err2 = self._click_selection_btn(
-                hwnd, confirm_ref, f"Confirm{verb}({confirm_lbl})", steps, post_wait=0.8
+                hwnd, confirm_ref, tr(f"crafting.{craft_op}_confirm_step", confirm_lbl=confirm_lbl), steps, post_wait=0.8
             )
             if not ok2:
                 abort_reason = err2
@@ -5626,11 +5689,11 @@ class DeckManager:
                 any_secret_pack = True
             if not settle["resource_changed"]:
                 warnings.append(
-                    f"第 {idx + 1} 次{verb}点击确认后未立即检测到持有量或 {rar_str} CP 变化"
+                    tr(f"crafting.{craft_op}_no_change_yet", idx=idx + 1, rar_str=rar_str)
                 )
             if not settle["back_in_editor"]:
                 abort_reason = (
-                    f"第 {idx + 1} 次{verb}后未能回到卡组编辑器（当前停留在 {settle['final_top_view']}）"
+                    tr(f"crafting.{craft_op}_not_back", idx=idx + 1, final_top_view=settle['final_top_view'])
                 )
                 break
             if is_craft:
@@ -5671,7 +5734,7 @@ class DeckManager:
 
         if not is_craft and not allow_royal and finish_deltas["royal"] < 0:
             warnings.append(
-                f"⚠ 严重警告：检测到钻碎数量减少 ({finish_deltas['royal']})，请立即核查！"
+                tr("crafting.royal_lost", royal=finish_deltas['royal'])
             )
 
         expected_cp_ok = (cp_delta < 0) if is_craft else (cp_delta > 0 if unit_cp > 0 else cp_delta >= 0)
@@ -5679,8 +5742,13 @@ class DeckManager:
             ok_final = False
             if not abort_reason:
                 abort_reason = (
-                    f"未检测到实际变化（持有量 {before_owned['total']} -> {after_owned['total']}, "
-                    f"{rar_str} CP 变化 {cp_delta:+d}），{verb}可能未生效"
+                    tr(
+                        f"crafting.{craft_op}_no_effect",
+                        before=before_owned['total'],
+                        after=after_owned['total'],
+                        rar_str=rar_str,
+                        cp_delta=cp_delta,
+                    )
                 )
         else:
             ok_final = (
@@ -5690,37 +5758,66 @@ class DeckManager:
             )
             if verified_completed != count and not abort_reason:
                 warnings.append(
-                    f"实际变动张数({verified_completed})与请求张数({count})不一致"
+                    tr("crafting.count_mismatch", verified_completed=verified_completed, count=count)
                 )
             if not expected_cp_ok:
                 warnings.append(
-                    f"{rar_str} CP 变动方向异常 ({cur_cp} -> {after_rarity_cp}, delta={cp_delta:+d})"
+                    tr(
+                        "crafting.cp_direction",
+                        rar_str=rar_str,
+                        cur_cp=cur_cp,
+                        after_rarity_cp=after_rarity_cp,
+                        cp_delta=cp_delta,
+                    )
                 )
 
         state = self.get_editor_state()
         fin_delta_parts = [
-            f"{FINISH_ID_TO_CN[fid]}{finish_deltas[fname]:+d}"
+            f"{FINISH_LABELS[fid]}{finish_deltas[fname]:+d}"
             for fid, fname in ((1, "basic"), (2, "glossy"), (3, "royal"))
             if finish_deltas[fname] != 0
         ]
         fin_delta_s = f" ({', '.join(fin_delta_parts)})" if fin_delta_parts else ""
         summary_delta = (
-            f"持有量 {self._format_owned_breakdown(before_owned)} -> {self._format_owned_breakdown(after_owned)}{fin_delta_s}，"
-            f"{rar_str} CP {cur_cp} -> {after_rarity_cp} ({cp_delta:+d})"
+            tr(
+                "crafting.owned_change",
+                before_owned=self._format_owned_breakdown(before_owned),
+                after_owned=self._format_owned_breakdown(after_owned),
+                fin_delta_s=fin_delta_s,
+                rar_str=rar_str,
+                cur_cp=cur_cp,
+                after_rarity_cp=after_rarity_cp,
+                cp_delta=cp_delta,
+            )
         )
         if any_secret_pack:
-            summary_delta += "，已安全关闭秘密包/奖励弹窗"
+            summary_delta += tr("crafting.popup_closed")
 
         if ok_final:
-            msg = f"已完成{verb} {verified_completed}/{count} 张 {cn_name} (cid={cid}, {rar_str})：{summary_delta}"
+            msg = tr(
+                f"crafting.{craft_op}_done",
+                verified_completed=verified_completed,
+                count=count,
+                cn_name=cn_name,
+                cid=cid,
+                rar_str=rar_str,
+                summary_delta=summary_delta,
+            )
         else:
-            reason_s = abort_reason or ("; ".join(warnings) if warnings else "未达到预期变化")
+            reason_s = abort_reason or ("; ".join(warnings) if warnings else tr("crafting.not_as_expected"))
             msg = (
-                f"{verb}未完全成功 ({verified_completed}/{count} 张 {cn_name}, cid={cid})："
-                f"{reason_s} | {summary_delta}"
+                tr(
+                    f"crafting.{craft_op}_incomplete",
+                    verified_completed=verified_completed,
+                    count=count,
+                    cn_name=cn_name,
+                    cid=cid,
+                    reason_s=reason_s,
+                    summary_delta=summary_delta,
+                )
             )
         if warnings and ok_final:
-            msg += f" | 注意: {'; '.join(warnings)}"
+            msg += tr("crafting.notes", items='; '.join(warnings))
 
         result_details: Dict[str, Any] = {
             **preview_details,
@@ -5754,11 +5851,11 @@ class DeckManager:
             return DeckActionResult(ok=False, action="save", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="save", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="save", message=tr("deck_edit.no_editor"))
 
         save_btn = vc.try_get("m_SaveButton")
         if not isinstance(save_btn, OwnedRef):
-            return DeckActionResult(ok=False, action="save", message="未找到保存按钮 (m_SaveButton)")
+            return DeckActionResult(ok=False, action="save", message=tr("deck_edit.no_save_button"))
 
         ok1, err1 = self._click_selection_btn(
             hwnd, save_btn, "SaveDeck", steps, post_wait=0.7
@@ -5769,18 +5866,18 @@ class DeckManager:
         # Handle save confirmation / notice dialog if one pops up
         deadline = time.monotonic() + 6.0
         saw_dialog = False
+        notices: List[str] = []
         while time.monotonic() < deadline:
             ui = self.actuator.read_ui(include_duel_field=False)
             if ui.dialog_stack and ui.buttons:
                 saw_dialog = True
+                on_buttons = {t for b in ui.buttons for t in b.texts}
+                notices.extend(t for t in ui.dialog_texts if t not in notices and t not in on_buttons)
                 ok_btn = next(
                     (
                         b
                         for b in ui.buttons
-                        if any(
-                            k in b.label.lower()
-                            for k in ("ok", "yes", "save", "确认", "确定", "保存", "关闭")
-                        )
+                        if button_has(b, ("ok", "yes", "save", "确认", "确定", "保存", "关闭"))
                     ),
                     None,
                 )
@@ -5800,7 +5897,13 @@ class DeckManager:
         return DeckActionResult(
             ok=True,
             action="save",
-            message=f"已触发保存卡组「{state.deck_name}」(主卡组 {state.main_count} / 额外 {state.extra_count})",
+            message=tr(
+                "deck_edit.saved",
+                deck_name=state.deck_name,
+                main_count=state.main_count,
+                extra_count=state.extra_count,
+            )
+            + (tr("deck_edit.save_notice", notice=" / ".join(notices)) if notices else ""),
             steps=steps,
             editor_state=state,
         )
@@ -5813,17 +5916,19 @@ class DeckManager:
             return DeckActionResult(ok=False, action="exit", message=err)
         vc = self._find_deck_editor_vc(ctx)
         if vc is None:
-            return DeckActionResult(ok=False, action="exit", message="当前不在卡组编辑器界面")
+            return DeckActionResult(ok=False, action="exit", message=tr("deck_edit.no_editor"))
 
         back_btn = vc.try_get("m_BackButton")
         if not isinstance(back_btn, OwnedRef):
-            return DeckActionResult(ok=False, action="exit", message="未找到返回按钮 (m_BackButton)")
+            return DeckActionResult(ok=False, action="exit", message=tr("deck_edit.no_back_button"))
 
-        ok1, err1 = self._click_selection_btn(
-            hwnd, back_btn, "BackFromEditor", steps, post_wait=0.6
-        )
-        if not ok1:
-            return DeckActionResult(ok=False, action="exit", message=err1, steps=steps)
+        # An earlier call without discard leaves the save prompt open, covering the Back button.
+        if "SaveDialogViewController" not in self.actuator.read_ui(include_duel_field=False).dialog_stack:
+            ok1, err1 = self._click_selection_btn(
+                hwnd, back_btn, "BackFromEditor", steps, post_wait=0.6
+            )
+            if not ok1:
+                return DeckActionResult(ok=False, action="exit", message=err1, steps=steps)
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
@@ -5832,7 +5937,7 @@ class DeckManager:
                 return DeckActionResult(
                     ok=True,
                     action="exit",
-                    message=f"已退出卡组编辑器，当前界面: {ui.top_view}",
+                    message=tr("deck_edit.exited", top_view=ui.top_view),
                     steps=steps,
                 )
             if ui.dialog_stack and ui.buttons:
@@ -5843,8 +5948,7 @@ class DeckManager:
                         ok=False,
                         action="exit",
                         message=(
-                            f"检测到未保存修改确认弹窗（{dlg_txt}），为防止丢失修改未自动放弃。"
-                            f"如需放弃修改退出，请传 discard=True（弹窗按钮: {btns_s}）。"
+                            tr("deck_edit.unsaved", dlg_txt=dlg_txt, btns_s=btns_s)
                         ),
                         steps=steps,
                         details={"dialog_texts": ui.dialog_texts, "buttons": [b.label for b in ui.buttons]},
@@ -5853,10 +5957,7 @@ class DeckManager:
                     (
                         b
                         for b in ui.buttons
-                        if any(
-                            k in b.label.lower()
-                            for k in ("discard", "yes", "ok", "放弃", "不保存", "破弃", "确定")
-                        )
+                        if button_has(b, ("discard", "yes", "ok", "放弃", "不保存", "破弃", "确定"))
                     ),
                     None,
                 )
@@ -5875,9 +5976,9 @@ class DeckManager:
             ok=exited,
             action="exit",
             message=(
-                f"已退出卡组编辑器，当前界面: {ui_final.top_view}"
+                tr("deck_edit.exited", top_view=ui_final.top_view)
                 if exited
-                else f"点击返回后仍停留在 {ui_final.top_view}"
+                else tr("deck_edit.exit_stuck", top_view=ui_final.top_view)
             ),
             steps=steps,
         )
@@ -5890,52 +5991,75 @@ class DeckManager:
 
 def format_account_summary(summary: AccountDeckSummary) -> str:
     if not summary.connected:
-        return f"未连接 Master Duel: {summary.error}"
+        return tr("ui.not_connected", error=summary.error)
 
     lines: List[str] = []
     total_gems = summary.gems_free + summary.gems_paid
     cp = summary.cp
     lines.append(
-        f"=== 账号资源与卡组概况 (语言: {summary.game_lang or '未知'}) ==="
+        tr("deck_view.account_title", game_lang=summary.game_lang or tr('common.unknown'))
     )
     lines.append(
-        f"宝石: {total_gems} (免费 {summary.gems_free} / 付费 {summary.gems_paid}) | "
-        f"CP: UR={cp.get('UR', 0)} SR={cp.get('SR', 0)} R={cp.get('R', 0)} N={cp.get('N', 0)}"
+        tr(
+            "deck_view.gems",
+            total_gems=total_gems,
+            gems_free=summary.gems_free,
+            gems_paid=summary.gems_paid,
+            ur=cp.get('UR', 0),
+            sr=cp.get('SR', 0),
+            r=cp.get('R', 0),
+            n=cp.get('N', 0),
+        )
     )
     lines.append(
-        f"持有独立卡种: {summary.owned_unique_cards} | "
-        f"卡组槽位: {summary.deck_count}/{summary.deck_max} (当前主卡组 ID={summary.main_deck_id})"
+        tr(
+            "deck_view.owned_kinds",
+            owned_unique_cards=summary.owned_unique_cards,
+            deck_count=summary.deck_count,
+            deck_max=summary.deck_max,
+            main_deck_id=summary.main_deck_id,
+        )
     )
     if summary.decks:
-        lines.append(f"卡组列表 ({len(summary.decks)}):")
+        lines.append(tr("deck_view.deck_list", decks_count=len(summary.decks)))
         for d in summary.decks:
             star = "★" if d.is_main else " "
             reg_s = _reg_display_name(d.regulation_id, summary.regulations.get(d.regulation_id, ""))
             if d.cached_main_count is not None:
                 status_s = (
-                    f"主{d.cached_main_count}/额外{d.cached_extra_count}"
-                    + (f" ⚠违规{d.illegal_count}张" if d.illegal_count else " ✓合法")
+                    tr(
+                        "deck_view.deck_counts",
+                        cached_main_count=d.cached_main_count,
+                        cached_extra_count=d.cached_extra_count,
+                    )
+                    + (tr("deck_view.deck_illegal", illegal_count=d.illegal_count) if d.illegal_count else tr("deck_view.deck_legal"))
                 )
             else:
-                status_s = "未加载明细"
+                status_s = tr("deck_view.not_loaded")
             lines.append(f"  {star} [{d.deck_id}] {d.name} | {reg_s} | {status_s}")
     else:
-        lines.append("卡组列表: (空)")
+        lines.append(tr("deck_view.deck_list_empty"))
     return "\n".join(lines)
 
 
 def _format_audit_lines(audit: DeckAudit) -> List[str]:
     lines: List[str] = []
-    verdict = "✓ 合法" if audit.is_legal else f"✗ 不合法 ({len(audit.issues)} 项问题)"
+    verdict = tr("deck_view.legal") if audit.is_legal else tr("deck_view.illegal", issues_count=len(audit.issues))
     lines.append(
-        f"合规检查 (卡表 {audit.reg_id}): {verdict} | 主卡组 {audit.main_count} / 额外 {audit.extra_count}"
+        tr(
+            "deck_view.audit",
+            reg_id=audit.reg_id,
+            verdict=verdict,
+            main_count=audit.main_count,
+            extra_count=audit.extra_count,
+        )
     )
     for iss in audit.issues:
         lines.append(f"  - {iss}")
     need_cp = {k: v for k, v in audit.craft_cost.items() if v > 0}
     if need_cp:
         cp_s = ", ".join(f"{k}={v}" for k, v in need_cp.items())
-        lines.append(f"  合成缺卡总计 CP: {cp_s}")
+        lines.append(tr("deck_view.craft_total", cp_s=cp_s))
     return lines
 
 
@@ -5950,20 +6074,20 @@ def _format_deck_card_groups(
         disp = _fmt_card_display(e.cn_name, e.game_name, game_lang)
         rar = f"[{e.rarity}]" if e.rarity else ""
         ban = f"{e.banlist_tag}" if e.banlist_tag else ""
-        own_warn = f" (仅拥有{e.owned}!)" if e.owned < e.count else f" (有{e.owned})"
+        own_warn = tr("deck_view.only_owned", owned=e.owned) if e.owned < e.count else tr("deck_view.owned", owned=e.owned)
         return f"  {e.count}x {disp} {rar}{ban} cid={e.cid}{own_warn}"
 
-    for cat_key, title in (("monster", "怪兽"), ("spell", "魔法"), ("trap", "陷阱")):
+    for cat_key, title in (("monster", tr("deck_view.monster")), ("spell", tr("deck_view.spell")), ("trap", tr("deck_view.trap"))):
         grp = [c for c in main_cards if c.category == cat_key]
         if grp:
             tot = sum(c.count for c in grp)
-            lines.append(f"主卡组 - {title} ({tot}):")
+            lines.append(tr("deck_view.main_section", title=title, tot=tot))
             for c in grp:
                 lines.append(_fmt_entry(c))
 
     if extra_cards:
         tot_e = sum(c.count for c in extra_cards)
-        lines.append(f"额外卡组 ({tot_e}):")
+        lines.append(tr("deck_view.extra_section", tot_e=tot_e))
         for c in extra_cards:
             lines.append(_fmt_entry(c))
     return lines
@@ -5971,12 +6095,18 @@ def _format_deck_card_groups(
 
 def format_deck_detail(detail: DeckDetailResult) -> str:
     if not detail.ok:
-        return f"读取卡组详情失败: {detail.error}"
+        return tr("deck_view.detail_failed", error=detail.error)
     lines: List[str] = [
-        f"=== 卡组详情: {detail.name} (ID={detail.deck_id}, 卡表={detail.regulation_id}, 来源={detail.source}) ==="
+        tr(
+            "deck_view.detail_title",
+            name=detail.name,
+            deck_id=detail.deck_id,
+            regulation_id=detail.regulation_id,
+            source=detail.source,
+        )
     ]
     if not detail.cards_loaded:
-        lines.append(detail.message or "卡组构筑明细尚未加载")
+        lines.append(detail.message or tr("deck_view.detail_not_loaded"))
         return "\n".join(lines)
 
     if detail.audit:
@@ -5989,14 +6119,19 @@ def format_deck_detail(detail: DeckDetailResult) -> str:
 
 def format_inventory_search(result: InventorySearchResult) -> str:
     if not result.ok:
-        return f"查询卡片失败: {result.error}"
+        return tr("deck_view.query_failed", error=result.error)
     cp = result.cp
     lines: List[str] = [
-        f"=== 卡片查询: '{result.query or '*'}' (匹配 {result.total_matches} 种，显示 {len(result.items)} 种) ===",
-        f"当前 CP: UR={cp.get('UR', 0)} SR={cp.get('SR', 0)} R={cp.get('R', 0)} N={cp.get('N', 0)}",
+        tr(
+            "deck_view.query_title",
+            query=result.query or '*',
+            total_matches=result.total_matches,
+            items_count=len(result.items),
+        ),
+        tr("deck_view.cp", ur=cp.get('UR', 0), sr=cp.get('SR', 0), r=cp.get('R', 0), n=cp.get('N', 0)),
     ]
     if not result.items:
-        lines.append("  (无匹配卡片)")
+        lines.append(tr("deck_view.no_cards"))
         return "\n".join(lines)
     for it in result.items:
         disp = _fmt_card_display(it.cn_name, it.game_name, result.game_lang)
@@ -6004,45 +6139,76 @@ def format_inventory_search(result: InventorySearchResult) -> str:
         ban = it.banlist_tag
         finish_parts = []
         if it.glossy:
-            finish_parts.append(f"面闪{it.glossy}")
+            finish_parts.append(tr("deck_view.glossy", glossy=it.glossy))
         if it.royal:
-            finish_parts.append(f"镜碎{it.royal}")
+            finish_parts.append(tr("deck_view.royal", royal=it.royal))
         if it.locked_total:
-            finish_parts.append(f"不可分{it.locked_total}")
+            finish_parts.append(tr("deck_view.locked", locked_total=it.locked_total))
         extra_s = f" ({', '.join(finish_parts)})" if finish_parts else ""
         lines.append(
-            f"  {disp} {rar}{ban} | 拥有:{it.total_owned} 可分:{it.dismantleable}{extra_s} | cid={it.cid}"
+            tr(
+                "deck_view.inventory_row",
+                disp=disp,
+                rar=rar,
+                ban=ban,
+                total_owned=it.total_owned,
+                dismantleable=it.dismantleable,
+                extra_s=extra_s,
+                cid=it.cid,
+            )
         )
     return "\n".join(lines)
 
 
 def format_card_check(items: List[CardCheckItem], game_lang: str = "") -> str:
     if not items:
-        return "卡片核对列表为空"
-    lines: List[str] = [f"=== 批量卡片核对 ({len(items)} 项) ==="]
+        return tr("deck_view.check_empty")
+    lines: List[str] = [tr("deck_view.check_title", items_count=len(items))]
     for it in items:
         if not it.found:
-            lines.append(f"  ✗ {it.query}: {it.error or '未找到'}")
+            lines.append(f"  ✗ {it.query}: {it.error or tr('common.not_found')}")
             continue
         disp = _fmt_card_display(it.cn_name, it.game_name, game_lang)
         rar = f"[{it.rarity}]" if it.rarity else ""
         lines.append(
-            f"  {disp} {rar}{it.banlist_tag} | 拥有:{it.owned} 可分:{it.dismantleable} | 合成:{it.craft_cost} | cid={it.cid}"
+            tr(
+                "deck_view.check_row",
+                disp=disp,
+                rar=rar,
+                banlist_tag=it.banlist_tag,
+                owned=it.owned,
+                dismantleable=it.dismantleable,
+                craft_cost=it.craft_cost,
+                cid=it.cid,
+            )
         )
     return "\n".join(lines)
 
 
 def format_editor_state(state: DeckEditorState) -> str:
     if not state.ok or not state.in_editor:
-        return f"卡组编辑器未就绪: {state.error}"
+        return tr("deck_view.editor_not_ready", error=state.error)
     cp = state.cp
     unowned_s = (
-        "开启" if state.show_unowned is True else ("关闭" if state.show_unowned is False else "未知")
+        tr("common.on") if state.show_unowned is True else (tr("common.off") if state.show_unowned is False else tr("common.unknown"))
     )
     lines: List[str] = [
-        f"=== 卡组编辑器: {state.deck_name} (ID={state.deck_id}, 卡表={state.regulation_id}, 语言={state.game_lang}) ===",
-        f"CP: UR={cp.get('UR', 0)} SR={cp.get('SR', 0)} R={cp.get('R', 0)} N={cp.get('N', 0)} | "
-        f"搜索词: '{state.search_keyword}' | 显示未拥有: {unowned_s}",
+        tr(
+            "deck_view.editor_title",
+            deck_name=state.deck_name,
+            deck_id=state.deck_id,
+            regulation_id=state.regulation_id,
+            game_lang=state.game_lang,
+        ),
+        tr(
+            "deck_view.editor_status",
+            ur=cp.get('UR', 0),
+            sr=cp.get('SR', 0),
+            r=cp.get('R', 0),
+            n=cp.get('N', 0),
+            search_keyword=state.search_keyword,
+            unowned_s=unowned_s,
+        ),
     ]
     if state.audit:
         lines.extend(_format_audit_lines(state.audit))
@@ -6051,10 +6217,19 @@ def format_editor_state(state: DeckEditorState) -> str:
         sc = state.selected_card
         disp = _fmt_card_display(sc.cn_name, sc.game_name, state.game_lang)
         lines.append(
-            f"当前选中: {disp} [{sc.rarity}]{sc.banlist_tag} cid={sc.cid} | "
-            f"拥有:{sc.owned} 可分:{sc.dismantleable} | "
-            f"加={'✓' if sc.can_add else '✗'} 减={'✓' if sc.can_remove else '✗'} "
-            f"合={'✓' if sc.can_craft else '✗'} 分={'✓' if sc.can_dismantle else '✗'}"
+            tr(
+                "deck_view.selected",
+                disp=disp,
+                rarity=sc.rarity,
+                banlist_tag=sc.banlist_tag,
+                cid=sc.cid,
+                owned=sc.owned,
+                dismantleable=sc.dismantleable,
+                can_add='✓' if sc.can_add else '✗',
+                can_remove='✓' if sc.can_remove else '✗',
+                can_craft='✓' if sc.can_craft else '✗',
+                can_dismantle='✓' if sc.can_dismantle else '✗',
+            )
         )
 
     lines.extend(
@@ -6062,15 +6237,25 @@ def format_editor_state(state: DeckEditorState) -> str:
     )
 
     if state.visible_collection:
-        lines.append(f"卡池可见结果 ({len(state.visible_collection)}):")
+        lines.append(tr("deck_view.pool", visible_collection_count=len(state.visible_collection)))
         for vc in state.visible_collection[:20]:
             disp = _fmt_card_display(vc.cn_name, vc.game_name, state.game_lang)
             rar = f"[{vc.rarity}]" if vc.rarity else ""
             lines.append(
-                f"  [{vc.index}] {disp} {rar}{vc.banlist_tag} 拥有:{vc.owned} cid={vc.cid} @({int(vc.x)},{int(vc.y)})"
+                tr(
+                    "deck_view.pool_row",
+                    index=vc.index,
+                    disp=disp,
+                    rar=rar,
+                    banlist_tag=vc.banlist_tag,
+                    owned=vc.owned,
+                    cid=vc.cid,
+                    x=int(vc.x),
+                    y=int(vc.y),
+                )
             )
         if len(state.visible_collection) > 20:
-            lines.append(f"  ... 其余 {len(state.visible_collection) - 20} 张略")
+            lines.append(tr("deck_view.pool_more", visible_collection_count=len(state.visible_collection) - 20))
     else:
-        lines.append("卡池可见结果: (无)")
+        lines.append(tr("deck_view.pool_empty"))
     return "\n".join(lines)

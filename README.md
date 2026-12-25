@@ -6,14 +6,12 @@ An accessibility tool for Yu-Gi-Oh! Master Duel, made for players with limited h
 
 Master Duel Extra Hand is an MCP server. Connect it to an AI client such as Claude Desktop or Cursor to check the board, play cards and build decks by conversation.
 
-> Card text and board output are currently in Simplified Chinese only. The AI client can translate them.
-
 ## Features
 
 - **Board reading**: turns the field, hand, Graveyard, banished cards and Chain into text that works with screen readers
 - **Playing**: Summons, effect activation, zone and target selection, Chains, phase changes, surrender
 - **Waiting**: waits through the opponent's turn and returns when there is something to respond to
-- **Card lookup**: finds card text by Chinese name or card passcode
+- **Card lookup**: finds card text by Chinese or English name, card passcode or Master Duel card ID
 - **Deck editing**: create, copy, search, add and remove cards, or import a YDK list
 - **Collection**: shows owned copies and Craft Points, works out the cost of missing cards, crafts and dismantles
 - **Menus**: starts and closes the game, clicks buttons in the home screen, Solo mode, results and dialogs
@@ -36,7 +34,7 @@ Master Duel Extra Hand is an MCP server. Connect it to an AI client such as Clau
    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Web.Extensions.dll /out:bin\MD.MemoryHost.exe native\MemoryHost.cs
    ```
 
-3. Download the card data (about 11 MB). Run this again to update it after new cards are released:
+3. Download the card data in Chinese and English (about 19 MB; add `en` or `zh` to the command to get only one). Run this again to update it after new cards are released:
 
    ```powershell
    python fetch_data.py
@@ -81,13 +79,19 @@ Voice input and speech come from the AI client. If it has neither, Windows 11 vo
 
 Reads only cards visible to the player and never the opponent's hidden information. Does not modify game files or inject code. Simulates mouse clicks as instructed.
 
+## Language
+
+Output follows the Windows display language: Chinese on a Chinese system, English otherwise. To choose it yourself, set the environment variable `EXTRA_HAND_LANG` to `zh` or `en`, for example with `"env": {"EXTRA_HAND_LANG": "en"}` next to `"args"` in the MCP configuration. It does not have to match the language of the game.
+
+To add a language, copy `md_mcp/locales/en.json`, translate it, and set `meta.card_data` to the matching folder name in [ygopro-database/locales](https://github.com/mycard/ygopro-database/tree/master/locales) (leave it empty if there is none). `python -m md_mcp.i18n` lists the entries that are still missing.
+
 ## Tools and command line
 
-There are 19 MCP tools. Parameters are described in each tool.
+There are 20 MCP tools. Parameters are described in each tool.
 
 | Category | Tools |
 | --- | --- |
-| Duel | `md_status` `md_get_board` `md_act` `md_wait_timing` `md_get_card` `md_set_chain_mode` `md_surrender` `md_reset_seen` |
+| Duel | `md_status` `md_get_board` `md_act` `md_sequence` `md_wait_timing` `md_get_card` `md_set_chain_mode` `md_surrender` `md_reset_seen` |
 | Deck | `md_deck_list` `md_deck_detail` `md_card_inventory` `md_deck_edit_state` `md_deck_edit_act` |
 | Interface | `md_ui_state` `md_ui_click` `md_screenshot` `md_custom_input` |
 | Game | `md_launch_game` `md_close_game` |
@@ -99,13 +103,17 @@ The same functions are available from the command line. See `python md_ctl.py --
 ```powershell
 python md_ctl.py board
 python md_ctl.py act 0
-python md_ctl.py card 14558128
+python md_ctl.py card 14558127
 ```
+
+### Short sequences
+
+`md_sequence` runs up to 16 steps planned in advance, such as a Normal Summon followed by choosing a zone. It checks the board again before each step and stops as soon as anything differs from the plan, for example when the opponent adds to the Chain. To stop it by hand, run `python md_ctl.py stop-sequence` in another terminal.
 
 ## Credits
 
 - [yugioh-md-calculator](https://github.com/414226297/yugioh-md-calculator) by 璀璨星空: the memory reader `native/MemoryHost.cs`, MIT License, see `native/LICENSE.yugioh-md-calculator`
-- [mycard/ygopro-database](https://github.com/mycard/ygopro-database): Chinese card database
+- [mycard/ygopro-database](https://github.com/mycard/ygopro-database): Chinese and English card databases
 - [YGOCDB](https://ygocdb.com): card ID mapping
 
 Card data is downloaded from these sources during installation and is not distributed with this repository.

@@ -69,6 +69,7 @@ class PromptOption:
     pos_id: int = -1
     slot_index: int = -1
     meta: Dict[str, Any] = field(default_factory=dict)
+    match_text: str = ""  # what to look for on the game's own buttons when it differs from the label
 
     def to_dict(self) -> Dict[str, Any]:
         return {
